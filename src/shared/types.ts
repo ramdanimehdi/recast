@@ -1,0 +1,152 @@
+// Shared data model between main, preload and renderer.
+// Coordinates in the mouse track are normalized (0..1) relative to the recorded display,
+// so they stay valid whatever the capture resolution or output aspect ratio.
+
+export interface DisplayInfo {
+  id: string
+  /** Bounds in DIP (logical points). */
+  bounds: { x: number; y: number; width: number; height: number }
+  scaleFactor: number
+  /** Physical pixel size (bounds * scaleFactor) — the size we capture at. */
+  pixelWidth: number
+  pixelHeight: number
+}
+
+export interface CaptureSource {
+  id: string
+  name: string
+  kind: 'screen' | 'window'
+  displayId: string
+  thumbnail: string // data URL
+}
+
+/** [t (s), x (0..1), y (0..1)] — compact for long recordings. */
+export type MoveSample = [number, number, number]
+
+export interface ClickEvent {
+  t: number
+  x: number
+  y: number
+  button: 'left' | 'right' | 'middle'
+}
+
+export interface ScrollEvent {
+  t: number
+  x: number
+  y: number
+  rotation: number
+  direction: 'vertical' | 'horizontal'
+}
+
+/**
+ * Keyboard activity. For privacy, plain typing is stored without the key itself;
+ * only shortcuts (with a modifier) keep the key code, for the future "show shortcuts" feature.
+ */
+export interface KeyEvent {
+  t: number
+  kind: 'type' | 'shortcut'
+  keycode?: number
+  modifiers?: string[]
+}
+
+export interface MouseTrack {
+  version: 1
+  display: DisplayInfo
+  /** Whether click/scroll/key hooks were available (mac needs Accessibility permission). */
+  hooksAvailable: boolean
+  duration: number
+  moves: MoveSample[]
+  clicks: ClickEvent[]
+  scrolls: ScrollEvent[]
+  keys: KeyEvent[]
+}
+
+export type AspectRatio = '16:9' | '9:16' | '1:1' | '4:5'
+
+export interface Background {
+  kind: 'gradient' | 'color'
+  colors: string[] // 1 color for 'color', 2+ for gradient
+  angle: number // degrees, gradients only
+}
+
+/** Brand template ("قالب الهوية"). */
+export interface BrandStyle {
+  id: string
+  name: string
+  background: Background
+  /** Padding as a fraction of the shorter output side. */
+  padding: number
+  /** Corner radius as a fraction of the shorter output side. */
+  radius: number
+  /** Shadow strength 0..1. */
+  shadow: number
+  clickRingColor: string
+  showClickRings: boolean
+}
+
+export interface ZoomSegment {
+  id: string
+  start: number // seconds, includes the ease-in
+  end: number // seconds, includes the ease-out
+  scale: number // 1.2 .. 3
+  /** 'auto' segments follow the cursor; 'manual' may pin a fixed center. */
+  source: 'auto' | 'manual'
+  /** Optional fixed focus point (normalized). When absent, the camera follows the cursor. */
+  center?: { x: number; y: number }
+}
+
+export interface ExportSettings {
+  resolution: 720 | 1080 | 2160
+  fps: 30 | 60
+}
+
+export interface Project {
+  version: 1
+  id: string
+  name: string
+  createdAt: string
+  duration: number
+  media: {
+    screen: string // file name inside the session folder
+    mic: string | null
+  }
+  videoSize: { width: number; height: number }
+  aspect: AspectRatio
+  style: BrandStyle
+  zooms: ZoomSegment[]
+  autoZoomGenerated: boolean
+  export: ExportSettings
+}
+
+export type SessionStatus = 'recording' | 'processing' | 'ready' | 'interrupted' | 'failed'
+
+export interface SessionSummary {
+  id: string
+  name: string
+  createdAt: string
+  status: SessionStatus
+  duration: number
+  dir: string
+}
+
+export interface RecordingOptions {
+  sourceId: string
+  displayId: string
+  micDeviceId: string | null
+  fps: 30 | 60
+  styleId: string
+}
+
+export interface PermissionState {
+  platform: NodeJS.Platform | string
+  screen: 'granted' | 'denied' | 'not-determined' | 'restricted' | 'unknown'
+  microphone: 'granted' | 'denied' | 'not-determined' | 'restricted' | 'unknown'
+  camera: 'granted' | 'denied' | 'not-determined' | 'restricted' | 'unknown'
+  accessibility: boolean
+}
+
+export type ControlState =
+  | { phase: 'idle' }
+  | { phase: 'countdown'; seconds: number }
+  | { phase: 'recording'; elapsed: number; paused: boolean }
+  | { phase: 'processing'; message: string }

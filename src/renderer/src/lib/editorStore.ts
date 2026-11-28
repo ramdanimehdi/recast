@@ -1,0 +1,94 @@
+import { create } from 'zustand'
+import type { MouseTrack, Project } from '@shared/types'
+
+interface EditorState {
+  project: Project | null
+  mouse: MouseTrack | null
+  selectedZoomId: string | null
+  time: number
+  playing: boolean
+  /** Bumped when the user seeks, so the preview moves the <video> element. */
+  seekNonce: number
+  pickCenter: boolean
+  past: Project[]
+  future: Project[]
+
+  load(project: Project, mouse: MouseTrack): void
+  /** Applies a change to the project, with undo history. */
+  update(fn: (draft: Project) => void, opts?: { history?: boolean }): void
+  undo(): void
+  redo(): void
+  select(id: string | null): void
+  seek(t: number): void
+  setTimeFromPlayback(t: number): void
+  setPlaying(p: boolean): void
+  setPickCenter(v: boolean): void
+}
+
+const HISTORY = 60
+
+export const useEditor = create<EditorState>((set, get) => ({
+  project: null,
+  mouse: null,
+  selectedZoomId: null,
+  time: 0,
+  playing: false,
+  seekNonce: 0,
+  pickCenter: false,
+  past: [],
+  future: [],
+
+  load: (project, mouse) =>
+    set({ project, mouse, selectedZoomId: null, time: 0, playing: false, past: [], future: [], seekNonce: 1 }),
+
+  update: (fn, opts) => {
+    const cur = get().project
+    if (!cur) return
+    const draft = structuredClone(cur)
+    fn(draft)
+    const history = opts?.history ?? true
+    set({
+      project: draft,
+      past: history ? [...get().past, cur].slice(-HISTORY) : get().past,
+      future: history ? [] : get().future
+    })
+  },
+
+  undo: () => {
+    const { past, project, future } = get()
+    if (!past.length || !project) return
+    set({ project: past[past.length - 1], past: past.slice(0, -1), future: [project, ...future] })
+  },
+
+  redo: () => {
+    const { past, project, future } = get()
+    if (!future.length || !project) return
+    set({ project: future[0], future: future.slice(1), past: [...past, project] })
+  },
+
+  select: (id) => set({ selectedZoomId: id, pickCenter: false }),
+  seek: (t) => {
+    const d = get().project?.duration ?? 0
+    set({ time: Math.max(0, Math.min(d, t)), seekNonce: get().seekNonce + 1 })
+  },
+  setTimeFromPlayback: (t) => set({ time: t }),
+  setPlaying: (p) => set({ playing: p }),
+  setPickCenter: (v) => set({ pickCenter: v })
+}))
+
+/** Persists the project to disk (debounced) whenever it changes. */
+let saveTimer: ReturnType<typeof setTimeout> | null = null
+let lastSaved: Project | null = null
+useEditor.subscribe((s) => {
+  if (!s.project || s.project === lastSaved) return
+  const p = s.project
+  if (saveTimer) clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => {
+    lastSaved = p
+    void window.recast.sessions.save(p).catch((err) => console.error('[recast] save failed', err))
+  }, 400)
+})
+
+export function markSaved(p: Project): void {
+  lastSaved = p
+}

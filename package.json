@@ -1,0 +1,47 @@
+{
+  "name": "recast",
+  "productName": "Recast",
+  "version": "0.1.0",
+  "description": "Recast — Record once, look pro. ستوديو تسجيل الشاشة للمدرب",
+  "main": "./out/main/index.js",
+  "author": "Recast",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "test": "vitest run",
+    "selftest": "electron-vite build && cross-env RECAST_SELFTEST=1 electron .",
+    "dist:mac": "electron-vite build && electron-builder --mac",
+    "dist:win": "electron-vite build && electron-builder --win"
+  },
+  "dependencies": {
+    "mediabunny": "^1.66.5",
+    "uiohook-napi": "^1.5.5"
+  },
+  "devDependencies": {
+    "@fontsource/tajawal": "^5.3.0",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^24.19.4",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "cross-env": "^10.1.0",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "~5.9",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2",
+    "zustand": "^5.1.0"
+  },
+  "allowScripts": {
+    "uiohook-napi": false,
+    "electron-winstaller": false
+  }
+}

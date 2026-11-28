@@ -1,0 +1,81 @@
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
+import type {
+  CaptureSource,
+  ControlState,
+  DisplayInfo,
+  MouseTrack,
+  PermissionState,
+  Project,
+  RecordingOptions,
+  SessionSummary
+} from '@shared/types'
+
+function on<T extends unknown[]>(channel: string, cb: (...args: T) => void): () => void {
+  const listener = (_e: IpcRendererEvent, ...args: unknown[]): void => cb(...(args as T))
+  ipcRenderer.on(channel, listener)
+  return () => ipcRenderer.removeListener(channel, listener)
+}
+
+const api = {
+  info: (): Promise<{
+    platform: string
+    version: string
+    recordingsRoot: string
+    selftest: boolean
+    shortcuts: { record: string; pause: string }
+  }> => ipcRenderer.invoke('app:info'),
+
+  sources: (): Promise<{ sources: CaptureSource[]; error?: string }> => ipcRenderer.invoke('sources:list'),
+  displays: (): Promise<DisplayInfo[]> => ipcRenderer.invoke('displays:list'),
+  permissions: (): Promise<PermissionState> => ipcRenderer.invoke('perm:get'),
+  requestPermission: (kind: 'screen' | 'microphone' | 'camera' | 'accessibility'): Promise<PermissionState> =>
+    ipcRenderer.invoke('perm:request', kind),
+
+  rec: {
+    begin: (opts: RecordingOptions): Promise<{ sessionId: string; display: DisplayInfo }> =>
+      ipcRenderer.invoke('rec:begin', opts),
+    started: (): Promise<void> => ipcRenderer.invoke('rec:started'),
+    chunk: (track: 'screen' | 'mic', data: Uint8Array): Promise<void> => ipcRenderer.invoke('rec:chunk', track, data),
+    finished: (duration: number): Promise<Project> => ipcRenderer.invoke('rec:finished', duration),
+    cancel: (reason?: string): Promise<void> => ipcRenderer.invoke('rec:cancel', reason),
+    setPaused: (paused: boolean): Promise<void> => ipcRenderer.invoke('rec:set-paused', paused),
+    stop: (): Promise<void> => ipcRenderer.invoke('rec:stop'),
+    onCommand: (cb: (cmd: 'go' | 'stop' | 'pause' | 'resume' | 'cancel') => void) => on('recorder:command', cb),
+    onShortcut: (cb: (name: 'record') => void) => on('shortcut', cb)
+  },
+
+  control: {
+    onState: (cb: (s: ControlState) => void) => on('control:state', cb),
+    command: (cmd: 'pause' | 'resume' | 'stop'): void => ipcRenderer.send('control:command', cmd)
+  },
+
+  sessions: {
+    list: (): Promise<SessionSummary[]> => ipcRenderer.invoke('sessions:list'),
+    load: (id: string): Promise<{ project: Project; mouse: MouseTrack }> => ipcRenderer.invoke('sessions:load', id),
+    save: (project: Project): Promise<void> => ipcRenderer.invoke('sessions:save', project),
+    recover: (id: string): Promise<Project> => ipcRenderer.invoke('sessions:recover', id),
+    reveal: (id: string): Promise<string> => ipcRenderer.invoke('sessions:reveal', id)
+  },
+
+  exporter: {
+    choosePath: (defaultName: string): Promise<string | null> => ipcRenderer.invoke('export:choose', defaultName),
+    open: (path: string): Promise<number> => ipcRenderer.invoke('export:open', path),
+    write: (id: number, position: number, data: Uint8Array): Promise<void> =>
+      ipcRenderer.invoke('export:write', id, position, data),
+    close: (id: number): Promise<void> => ipcRenderer.invoke('export:close', id),
+    reveal: (path: string): Promise<void> => ipcRenderer.invoke('export:reveal', path),
+    selftestPath: (sessionId: string): Promise<string> => ipcRenderer.invoke('export:selftest-path', sessionId)
+  },
+
+  debug: {
+    inject: (ev: { kind: 'click' | 'type'; x?: number; y?: number }): Promise<void> =>
+      ipcRenderer.invoke('debug:inject', ev),
+    capture: (file: string): Promise<string> => ipcRenderer.invoke('debug:capture', file),
+    selftestDone: (result: { ok: boolean; log: string[] }): Promise<void> =>
+      ipcRenderer.invoke('selftest:done', result)
+  }
+}
+
+export type RecastApi = typeof api
+
+contextBridge.exposeInMainWorld('recast', api)

@@ -1,0 +1,378 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { BUILTIN_STYLES } from '@shared/styles'
+import type { CaptureSource, PermissionState, SessionSummary } from '@shared/types'
+import { formatTime } from '@/lib/media'
+import { clearFlowError, startRecording, subscribeFlow, type FlowState } from '@/lib/recordingFlow'
+import { Logo } from '@/components/Logo'
+import { StylePreview } from '@/components/StylePreview'
+
+const PREFS_KEY = 'recast.home.prefs'
+interface Prefs {
+  sourceId?: string
+  micId?: string | null
+  fps?: 30 | 60
+  styleId?: string
+}
+const loadPrefs = (): Prefs => {
+  try {
+    return JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') as Prefs
+  } catch {
+    return {}
+  }
+}
+
+function prettyShortcut(s: string, platform: string): string {
+  return s
+    .replace('CommandOrControl', platform === 'darwin' ? '⌘' : 'Ctrl')
+    .replace('Shift', platform === 'darwin' ? '⇧' : 'Shift')
+    .replaceAll('+', platform === 'darwin' ? '' : '+')
+}
+
+export function Home(): React.JSX.Element {
+  const [info, setInfo] = useState<Awaited<ReturnType<typeof window.recast.info>> | null>(null)
+  const [perms, setPerms] = useState<PermissionState | null>(null)
+  const [sources, setSources] = useState<CaptureSource[]>([])
+  const [sourceError, setSourceError] = useState<string | null>(null)
+  const [mics, setMics] = useState<MediaDeviceInfo[]>([])
+  const [sessions, setSessions] = useState<SessionSummary[]>([])
+  const [prefs, setPrefs] = useState<Prefs>(loadPrefs)
+  const [flow, setFlow] = useState<FlowState>({ busy: false, error: null, finishedSessionId: null })
+  const [recovering, setRecovering] = useState<string | null>(null)
+  const prefsRef = useRef(prefs)
+  prefsRef.current = prefs
+
+  const update = (p: Partial<Prefs>): void => {
+    const next = { ...prefsRef.current, ...p }
+    setPrefs(next)
+    localStorage.setItem(PREFS_KEY, JSON.stringify(next))
+  }
+
+  const refreshSources = useCallback(async () => {
+    const res = await window.recast.sources()
+    setSources(res.sources)
+    setSourceError(res.error ?? null)
+  }, [])
+
+  const refreshMics = useCallback(async () => {
+    try {
+      let devices = await navigator.mediaDevices.enumerateDevices()
+      // Device names are hidden until the microphone was opened once.
+      if (devices.some((d) => d.kind === 'audioinput' && !d.label)) {
+        const p = await window.recast.permissions()
+        if (p.microphone === 'granted' || p.platform !== 'darwin') {
+          const s = await navigator.mediaDevices.getUserMedia({ audio: true })
+          s.getTracks().forEach((t) => t.stop())
+          devices = await navigator.mediaDevices.enumerateDevices()
+        }
+      }
+      setMics(devices.filter((d) => d.kind === 'audioinput' && d.deviceId !== 'communications'))
+    } catch {
+      setMics([])
+    }
+  }, [])
+
+  const refreshAll = useCallback(async () => {
+    setInfo(await window.recast.info())
+    setPerms(await window.recast.permissions())
+    setSessions(await window.recast.sessions.list())
+    await Promise.all([refreshSources(), refreshMics()])
+  }, [refreshSources, refreshMics])
+
+  useEffect(() => {
+    void refreshAll()
+    const onFocus = (): void => {
+      void window.recast.permissions().then(setPerms)
+      void window.recast.sessions.list().then(setSessions)
+    }
+    window.addEventListener('focus', onFocus)
+    navigator.mediaDevices.addEventListener('devicechange', refreshMics)
+    const offFlow = subscribeFlow(setFlow)
+    return () => {
+      window.removeEventListener('focus', onFocus)
+      navigator.mediaDevices.removeEventListener('devicechange', refreshMics)
+      offFlow()
+    }
+  }, [refreshAll, refreshMics])
+
+  const selectedSource = sources.find((s) => s.id === prefs.sourceId) ?? sources[0]
+  const micId =
+    prefs.micId === null ? null : (mics.find((m) => m.deviceId === prefs.micId) ?? mics[0])?.deviceId ?? null
+  const fps = prefs.fps ?? 60
+  const styleId = prefs.styleId ?? BUILTIN_STYLES[0].id
+
+  const record = useCallback(() => {
+    if (!selectedSource) return
+    void startRecording({
+      sourceId: selectedSource.id,
+      displayId: selectedSource.displayId,
+      micDeviceId: micId,
+      fps,
+      styleId
+    })
+  }, [selectedSource, micId, fps, styleId])
+
+  const recordRef = useRef(record)
+  recordRef.current = record
+  useEffect(() => window.recast.rec.onShortcut(() => recordRef.current()), [])
+
+  const missing =
+    perms && perms.platform === 'darwin'
+      ? [
+          perms.screen !== 'granted' && {
+            kind: 'screen' as const,
+            title: 'تسجيل الشاشة',
+            text: 'افتح الإعدادات، فعّل Recast في قائمة «تسجيل الشاشة»، ثم أعد تشغيل التطبيق.'
+          },
+          !perms.accessibility && {
+            kind: 'accessibility' as const,
+            title: 'تتبع النقرات (إمكانية الوصول)',
+            text: 'يحتاجه التكبير التلقائي ليعرف أين تنقر. فعّل Recast في «إمكانية الوصول».'
+          },
+          perms.microphone !== 'granted' && {
+            kind: 'microphone' as const,
+            title: 'الميكروفون',
+            text: 'لتسجيل صوتك مع الشرح.'
+          }
+        ].filter(Boolean)
+      : []
+
+  const recover = async (id: string): Promise<void> => {
+    setRecovering(id)
+    try {
+      const p = await window.recast.sessions.recover(id)
+      window.location.hash = `/editor/${encodeURIComponent(p.id)}`
+    } catch (err) {
+      alert(`تعذر استرجاع التسجيل: ${String(err)}`)
+      setSessions(await window.recast.sessions.list())
+    } finally {
+      setRecovering(null)
+    }
+  }
+
+  return (
+    <div className="flex h-full flex-col">
+      <header className="drag flex h-14 shrink-0 items-center justify-between border-b border-white/5 px-6 pt-1">
+        <Logo />
+        <span className="text-sm text-ink-400">سجّل مرة واحدة، يخرج لك فيديو جاهز بشكلك أنت</span>
+      </header>
+
+      <div className="flex min-h-0 flex-1 gap-6 overflow-auto p-6">
+        {/* ── setup ── */}
+        <main className="flex min-w-0 flex-1 flex-col gap-5">
+          {missing && missing.length > 0 && (
+            <section className="rounded-2xl border border-gold-500/30 bg-gold-500/5 p-5">
+              <h2 className="mb-1 text-base font-bold text-gold-500">قبل أول تسجيل: الأذونات المطلوبة على Mac</h2>
+              <p className="mb-4 text-sm text-ink-300">
+                يطلب macOS موافقتك مرة واحدة فقط. اضغط «منح الإذن» لكل بند، وبعد تفعيل تسجيل الشاشة أعد فتح Recast.
+              </p>
+              <ol className="flex flex-col gap-2">
+                {missing.map(
+                  (m, i) =>
+                    m && (
+                      <li key={m.kind} className="flex items-center gap-4 rounded-xl bg-ink-850 p-3">
+                        <span className="grid size-7 shrink-0 place-items-center rounded-full bg-ink-700 text-sm font-bold">
+                          {i + 1}
+                        </span>
+                        <div className="flex-1">
+                          <div className="text-sm font-bold text-ink-200">{m.title}</div>
+                          <div className="text-xs text-ink-400">{m.text}</div>
+                        </div>
+                        <button
+                          className="rounded-lg bg-ink-700 px-3 py-1.5 text-sm hover:bg-ink-600"
+                          onClick={async () => {
+                            setPerms(await window.recast.requestPermission(m.kind))
+                            if (m.kind === 'microphone') void refreshMics()
+                          }}
+                        >
+                          منح الإذن
+                        </button>
+                      </li>
+                    )
+                )}
+              </ol>
+            </section>
+          )}
+
+          <section className="rounded-2xl bg-ink-850 p-5">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-base font-bold">ماذا تريد أن تسجّل؟</h2>
+              <button className="text-xs text-ink-400 hover:text-ink-200" onClick={() => void refreshSources()}>
+                تحديث
+              </button>
+            </div>
+            {sources.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-ink-600 p-8 text-center text-sm text-ink-400">
+                {sourceError
+                  ? 'لا يمكن قراءة الشاشات بعد. تأكد من إذن «تسجيل الشاشة» ثم اضغط «تحديث».'
+                  : 'جارٍ البحث عن الشاشات…'}
+              </div>
+            ) : (
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
+                {sources.map((s) => {
+                  const active = s.id === selectedSource?.id
+                  return (
+                    <button
+                      key={s.id}
+                      onClick={() => update({ sourceId: s.id })}
+                      className={`group overflow-hidden rounded-xl border-2 text-right transition ${
+                        active ? 'border-ember-500' : 'border-transparent hover:border-ink-600'
+                      }`}
+                    >
+                      <img src={s.thumbnail} alt="" className="aspect-video w-full bg-black object-cover" />
+                      <div className="flex items-center justify-between bg-ink-800 px-3 py-2 text-sm">
+                        <span className="font-medium">{s.name}</span>
+                        {active && <span className="text-xs text-ember-400">مختارة</span>}
+                      </div>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+            <p className="mt-3 text-xs text-ink-400">
+              يُسجَّل بدقة الشاشة الأصلية الكاملة (بما فيها Retina). النافذة الواحدة والمنطقة المحددة قادمتان في التحديث التالي.
+            </p>
+          </section>
+
+          <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
+            <section className="rounded-2xl bg-ink-850 p-5">
+              <h2 className="mb-3 text-base font-bold">الصوت والإعدادات</h2>
+              <label className="mb-1 block text-xs text-ink-400">الميكروفون</label>
+              <select
+                className="mb-4 w-full rounded-lg bg-ink-800 px-3 py-2 text-sm outline-none ring-ember-500 focus:ring-1"
+                value={micId ?? ''}
+                onChange={(e) => update({ micId: e.target.value || null })}
+              >
+                <option value="">بدون صوت</option>
+                {mics.map((m, i) => (
+                  <option key={m.deviceId} value={m.deviceId}>
+                    {m.label || `ميكروفون ${i + 1}`}
+                  </option>
+                ))}
+              </select>
+              <label className="mb-1 block text-xs text-ink-400">سلاسة التسجيل</label>
+              <div className="flex gap-2">
+                {([60, 30] as const).map((f) => (
+                  <button
+                    key={f}
+                    onClick={() => update({ fps: f })}
+                    className={`flex-1 rounded-lg px-3 py-2 text-sm transition ${
+                      fps === f ? 'bg-ember-500 text-white' : 'bg-ink-800 hover:bg-ink-700'
+                    }`}
+                  >
+                    <span className="num">{f}</span> إطار/ث {f === 60 ? '— أنعم' : '— أخف على الجهاز'}
+                  </button>
+                ))}
+              </div>
+            </section>
+
+            <section className="rounded-2xl bg-ink-850 p-5">
+              <h2 className="mb-3 text-base font-bold">قالب الهوية</h2>
+              <div className="grid grid-cols-2 gap-2">
+                {BUILTIN_STYLES.map((s) => (
+                  <button
+                    key={s.id}
+                    onClick={() => update({ styleId: s.id })}
+                    className={`rounded-xl border-2 p-1.5 text-right transition ${
+                      styleId === s.id ? 'border-ember-500' : 'border-transparent hover:border-ink-600'
+                    }`}
+                  >
+                    <StylePreview style={s} />
+                    <div className="px-1 pt-1.5 text-xs font-medium">{s.name}</div>
+                  </button>
+                ))}
+              </div>
+            </section>
+          </div>
+
+          <div className="flex flex-col items-center gap-3 pb-2 pt-2">
+            {flow.error && (
+              <div className="flex w-full max-w-xl items-start gap-3 rounded-xl bg-red-500/10 p-3 text-sm text-red-300">
+                <span className="flex-1">{flow.error}</span>
+                <button className="text-xs underline" onClick={clearFlowError}>
+                  إغلاق
+                </button>
+              </div>
+            )}
+            <button
+              disabled={!selectedSource || flow.busy}
+              onClick={record}
+              className="group flex items-center gap-4 rounded-full bg-ember-500 py-4 pe-10 ps-5 text-xl font-extrabold text-white shadow-[0_10px_40px_-10px] shadow-ember-500/60 transition hover:bg-ember-400 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <span className="grid size-11 place-items-center rounded-full bg-white/15">
+                <span className="size-5 rounded-full bg-white" />
+              </span>
+              {flow.busy ? 'جارٍ التجهيز…' : 'ابدأ التسجيل'}
+            </button>
+            {info && (
+              <p className="text-xs text-ink-400">
+                اختصار من أي مكان:{' '}
+                <kbd className="num rounded bg-ink-800 px-1.5 py-0.5">
+                  {prettyShortcut(info.shortcuts.record, info.platform)}
+                </kbd>{' '}
+                للبدء والإيقاف ·{' '}
+                <kbd className="num rounded bg-ink-800 px-1.5 py-0.5">
+                  {prettyShortcut(info.shortcuts.pause, info.platform)}
+                </kbd>{' '}
+                للإيقاف المؤقت
+              </p>
+            )}
+          </div>
+        </main>
+
+        {/* ── recent ── */}
+        <aside className="flex w-80 shrink-0 flex-col gap-3">
+          <h2 className="text-sm font-bold text-ink-300">تسجيلاتك</h2>
+          {sessions.length === 0 && (
+            <div className="rounded-xl bg-ink-850 p-4 text-sm text-ink-400">لا توجد تسجيلات بعد. أول فيديو على بعد ضغطة.</div>
+          )}
+          {sessions.map((s) => (
+            <div key={s.id} className="rounded-xl bg-ink-850 p-3">
+              <div className="mb-1 truncate text-sm font-medium">{s.name}</div>
+              <div className="mb-2 flex items-center gap-2 text-xs text-ink-400">
+                <span className="num">{formatTime(s.duration)}</span>
+                <StatusBadge status={s.status} />
+              </div>
+              <div className="flex gap-2">
+                {s.status === 'ready' && (
+                  <button
+                    className="rounded-lg bg-ink-700 px-3 py-1 text-xs hover:bg-ink-600"
+                    onClick={() => (window.location.hash = `/editor/${encodeURIComponent(s.id)}`)}
+                  >
+                    فتح في المحرر
+                  </button>
+                )}
+                {(s.status === 'interrupted' || s.status === 'failed') && (
+                  <button
+                    disabled={recovering === s.id}
+                    className="rounded-lg bg-gold-500/20 px-3 py-1 text-xs text-gold-500 hover:bg-gold-500/30"
+                    onClick={() => void recover(s.id)}
+                  >
+                    {recovering === s.id ? 'جارٍ الاسترجاع…' : 'استرجاع التسجيل'}
+                  </button>
+                )}
+                <button
+                  className="rounded-lg px-2 py-1 text-xs text-ink-400 hover:text-ink-200"
+                  onClick={() => void window.recast.sessions.reveal(s.id)}
+                >
+                  المجلد
+                </button>
+              </div>
+            </div>
+          ))}
+        </aside>
+      </div>
+    </div>
+  )
+}
+
+function StatusBadge({ status }: { status: SessionSummary['status'] }): React.JSX.Element | null {
+  const map: Record<SessionSummary['status'], [string, string]> = {
+    ready: ['جاهز', 'text-teal-400'],
+    interrupted: ['انقطع — قابل للاسترجاع', 'text-gold-500'],
+    failed: ['يحتاج استرجاع', 'text-gold-500'],
+    recording: ['قيد التسجيل', 'text-ember-400'],
+    processing: ['قيد المعالجة', 'text-ink-300']
+  }
+  const [label, cls] = map[status]
+  return <span className={cls}>{label}</span>
+}

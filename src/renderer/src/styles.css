@@ -1,0 +1,83 @@
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'Tajawal', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --color-ink-950: #0b0b14;
+  --color-ink-900: #11111d;
+  --color-ink-850: #161625;
+  --color-ink-800: #1c1c2e;
+  --color-ink-700: #26263b;
+  --color-ink-600: #34344d;
+  --color-ink-500: #4a4a66;
+  --color-ink-400: #7a7a96;
+  --color-ink-300: #a6a6bd;
+  --color-ink-200: #d4d4e2;
+  --color-ember-500: #e8610a;
+  --color-ember-400: #f27a2b;
+  --color-ember-600: #c9520a;
+  --color-teal-500: #1a7a6e;
+  --color-teal-400: #24998a;
+  --color-gold-500: #c9a84c;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-ink-900);
+  color: var(--color-ink-200);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  overflow: hidden;
+}
+
+/* Control bar window is transparent around its pill. */
+body.control-window {
+  background: transparent;
+}
+
+.drag {
+  -webkit-app-region: drag;
+}
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+input[type='range'] {
+  accent-color: var(--color-ember-500);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--color-ink-700);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.rec-dot {
+  animation: pulse-dot 1.2s ease-in-out infinite;
+}

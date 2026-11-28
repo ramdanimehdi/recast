@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>تنزيل Recast</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE occasion: a product download page, confident and calm
+   IDEA the app itself: a studio window showing a recording being zoomed and framed
+   PICTURE the editor frame: gradient stage, screen with a click ring, the camera box gliding in, a 9:16 cut beside it
+   COLOUR deep night #1A1A2E ground, teal #1A7A6E support, ember #E8610A accent, gold #C9A84C detail
+   TYPE Tajawal 800 display + Tajawal
+   LAYOUT top band: title, download, picture; then install steps per system in two columns; phone stacks title, picture, button */
+:root{color-scheme:light dark;--bg:light-dark(#f6f4ef,#12121f);--ink:light-dark(#151526,#ecebf3);--soft:light-dark(#55556e,#a9a9c0);--panel:light-dark(#ffffff,#1b1b2d);--edge:light-dark(#e2dfd6,#2a2a40);--ember:#E8610A;--teal:#1A7A6E;--gold:#C9A84C;--night:#1A1A2E}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:17px/1.65 Tajawal,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+a{color:inherit}
+.band{padding-block:clamp(28px,4vw,64px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin-inline:auto}
+.hero{background:linear-gradient(140deg,#1A1A2E 0%,#173a44 55%,#1A7A6E 100%);color:#f3f1ec}
+.top{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:clamp(24px,4vw,48px)}
+.brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:22px;direction:ltr}
+.brand i{width:30px;height:30px;border-radius:9px;background:var(--ember);display:grid;place-items:center;box-shadow:0 0 0 4px rgba(232,97,10,.25)}
+.brand i::after{content:"";width:10px;height:10px;border-radius:50%;background:#fff}
+.tag{color:#cfd8d6;font-size:15px}
+.grid{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:clamp(24px,4vw,56px);align-items:center}
+h1{font-size:clamp(34px,4.4vw,52px);line-height:1.12;letter-spacing:-.01em;margin:0 0 16px;font-weight:800;text-wrap:balance}
+.lead{font-size:18px;color:#d7dedd;margin:0 0 28px;max-width:34em}
+.dl{display:flex;flex-direction:column;gap:12px;align-items:flex-start}
+.btn{display:inline-flex;align-items:center;gap:12px;min-height:56px;padding:12px 26px;border-radius:999px;background:var(--ember);color:#fff;text-decoration:none;font-weight:800;font-size:19px;box-shadow:0 12px 32px -12px rgba(232,97,10,.8);transition:background .15s,transform .15s}
+.btn:hover{background:#f27a2b}.btn:active{transform:translateY(1px)}
+.btn:focus-visible,.alt a:focus-visible,.tab:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
+.btn small{font-weight:500;font-size:14px;opacity:.9}
+.alt{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:15px;color:#cfd8d6}
+.alt a{text-underline-offset:4px;min-height:32px;display:inline-flex;align-items:center}
+.meta{font-size:14px;color:#aebcba;margin-top:6px}
+.fig{position:relative;aspect-ratio:16/11;width:100%}
+.fig svg{position:absolute;inset:0;width:100%;height:100%}
+.cam{animation:glide 6s ease-in-out infinite}
+.ring{transform-origin:center;transform-box:fill-box;animation:pulse 6s ease-out infinite}
+@keyframes glide{0%,18%{transform:translate(0,0) scale(1)}38%,70%{transform:translate(-38px,52px) scale(.62)}90%,100%{transform:translate(0,0) scale(1)}}
+@keyframes pulse{0%,30%{opacity:0;transform:scale(.4)}36%{opacity:1;transform:scale(.6)}52%{opacity:0;transform:scale(1.6)}100%{opacity:0}}
+@media (prefers-reduced-motion:reduce){.cam,.ring{animation:none}}
+h2{font-size:clamp(26px,3vw,34px);line-height:1.2;margin:0 0 8px;font-weight:800}
+.sub{color:var(--soft);margin:0 0 28px}
+.flow{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}
+.flow div{background:var(--panel);border:1px solid var(--edge);border-radius:18px;padding:22px}
+.flow b{display:block;font-size:20px;margin-bottom:6px}
+.flow p{margin:0;color:var(--soft);font-size:16px}
+.tabs{display:flex;gap:8px;margin-bottom:18px;flex-wrap:wrap}
+.tab{min-height:44px;padding:8px 20px;border-radius:999px;border:1px solid var(--edge);background:var(--panel);color:var(--ink);font:inherit;font-size:16px;font-weight:700;cursor:pointer}
+.tab[aria-selected=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.os{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+.card{background:var(--panel);border:1px solid var(--edge);border-radius:18px;padding:24px}
+.card h3{margin:0 0 12px;font-size:20px}
+ol{margin:0;padding-inline-start:1.3em}
+ol li{margin-bottom:10px}
+ol li::marker{color:var(--ember);font-weight:800}
+.note{background:light-dark(#fdf3e6,#2a2117);border:1px solid light-dark(#f0d3ab,#4a3620);border-radius:14px;padding:14px 16px;font-size:15px;margin-top:14px}
+kbd{font:600 14px/1 ui-monospace,Menlo,monospace;background:light-dark(#efece5,#26263b);border-radius:6px;padding:3px 7px;direction:ltr;display:inline-block}
+.req{display:grid;grid-template-columns:repeat(auto-fit,minmax(14em,1fr));gap:12px 28px;margin-top:22px;color:var(--soft);font-size:15px}
+.req b{color:var(--ink)}
+footer{border-top:1px solid var(--edge);color:var(--soft);font-size:15px}
+footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
+[hidden]{display:none!important}
+@media (max-width:860px){.grid{grid-template-columns:minmax(0,1fr)}.fig{order:2}.dl{order:3}.os,.flow{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body>
+<section class="band hero">
+  <div class="wrap">
+    <div class="top">
+      <div class="brand"><i></i>Recast</div>
+      <span class="tag">Record once, look pro</span>
+    </div>
+    <div class="grid">
+      <div>
+        <h1>سجّل شرحك مرة واحدة، ويخرج فيديو جاهز بهويتك</h1>
+        <p class="lead">تكبير تلقائي حيث تنقر، كتابة حادة حتى على الهاتف، خلفية وإطار بقالبك، وبنسبة يوتيوب أو ريلز. بلا مونتاج.</p>
+        <div class="dl">
+          <a class="btn" id="primary" href="#">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
+            <span id="primaryText">تنزيل Recast</span>
+            <small id="primarySize"></small>
+          </a>
+          <div class="alt" id="alts"></div>
+          <div class="meta">الإصدار 0.1.0 · مجاني أثناء التجربة · يعمل على جهازك بالكامل</div>
+        </div>
+      </div>
+      <div class="fig" aria-label="المحرر يكبّر تلقائياً نحو مكان النقرة">
+        <svg viewBox="0 0 640 440" role="img">
+          <defs>
+            <linearGradient id="stage" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1A1A2E"/><stop offset="1" stop-color="#1A7A6E"/></linearGradient>
+            <linearGradient id="hot" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#E8610A"/><stop offset="1" stop-color="#C9A84C"/></linearGradient>
+            <clipPath id="scr"><rect x="56" y="58" width="380" height="238" rx="12"/></clipPath>
+          </defs>
+          <rect x="8" y="8" width="624" height="424" rx="22" fill="#0e0e19" stroke="#ffffff" stroke-opacity=".08"/>
+          <circle cx="34" cy="30" r="5" fill="#ff5f57"/><circle cx="52" cy="30" r="5" fill="#febc2e"/><circle cx="70" cy="30" r="5" fill="#28c840"/>
+          <rect x="30" y="44" width="432" height="268" rx="14" fill="url(#stage)"/>
+          <rect x="56" y="66" width="380" height="238" rx="12" fill="#000" opacity=".35"/>
+          <rect x="56" y="58" width="380" height="238" rx="12" fill="#f3f1ec"/>
+          <g clip-path="url(#scr)">
+            <rect x="56" y="58" width="380" height="26" fill="#e4e1d8"/>
+            <circle cx="72" cy="71" r="4" fill="#c9c5b8"/><circle cx="86" cy="71" r="4" fill="#c9c5b8"/>
+            <rect x="80" y="104" width="150" height="10" rx="5" fill="#7a7a96"/>
+            <rect x="80" y="126" width="230" height="8" rx="4" fill="#c4c4d4"/>
+            <rect x="80" y="144" width="200" height="8" rx="4" fill="#c4c4d4"/>
+            <rect x="80" y="162" width="216" height="8" rx="4" fill="#c4c4d4"/>
+            <rect x="80" y="196" width="128" height="34" rx="9" fill="#1A7A6E"/>
+            <rect x="96" y="209" width="96" height="8" rx="4" fill="#d9efe9"/>
+            <rect x="250" y="196" width="160" height="80" rx="10" fill="#e4e1d8"/>
+            <circle class="ring" cx="146" cy="213" r="22" fill="none" stroke="#E8610A" stroke-width="5"/>
+            <path d="M150 216l0 22 6-6 5 10 5-2-5-10 8 0z" fill="#151526" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/>
+          </g>
+          <g class="cam"><rect x="56" y="58" width="380" height="238" rx="12" fill="none" stroke="#E8610A" stroke-width="4" stroke-dasharray="14 9"/></g>
+          <rect x="482" y="44" width="134" height="238" rx="14" fill="url(#hot)"/>
+          <rect x="494" y="58" width="110" height="210" rx="10" fill="#f3f1ec"/>
+          <rect x="494" y="58" width="110" height="210" rx="10" fill="none" stroke="#000" stroke-opacity=".08"/>
+          <rect x="506" y="132" width="86" height="40" rx="9" fill="#1A7A6E"/>
+          <rect x="518" y="148" width="62" height="8" rx="4" fill="#d9efe9"/>
+          <circle cx="550" cy="152" r="26" fill="none" stroke="#E8610A" stroke-width="4" opacity=".85"/>
+          <rect x="506" y="90" width="70" height="8" rx="4" fill="#c4c4d4"/><rect x="506" y="106" width="86" height="8" rx="4" fill="#c4c4d4"/>
+          <rect x="506" y="190" width="86" height="56" rx="8" fill="#e4e1d8"/>
+          <text x="549" y="302" text-anchor="middle" fill="#a9a9c0" font-size="14" font-family="Tajawal,sans-serif">ريلز 9:16</text>
+          <text x="246" y="330" text-anchor="middle" fill="#a9a9c0" font-size="14" font-family="Tajawal,sans-serif">يوتيوب 16:9</text>
+          <rect x="30" y="348" width="586" height="62" rx="12" fill="#161625"/>
+          <rect x="44" y="360" width="558" height="16" rx="5" fill="#1A7A6E" opacity=".45"/>
+          <rect x="92" y="384" width="120" height="16" rx="5" fill="#E8610A" opacity=".85"/>
+          <rect x="300" y="384" width="90" height="16" rx="5" fill="#E8610A" opacity=".55"/>
+          <rect x="470" y="384" width="104" height="16" rx="5" fill="#E8610A" opacity=".55"/>
+          <rect x="150" y="354" width="3" height="52" rx="1.5" fill="#fff"/>
+        </svg>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <h2>من التسجيل إلى النشر في دقائق</h2>
+    <p class="sub">كل شيء يحدث على جهازك. لا يُرفع أي فيديو إلى أي خادم.</p>
+    <div class="flow">
+      <div><b>سجّل</b><p>اختر الشاشة والميكروفون وقالبك، ثم اضغط تسجيل أو <kbd>⌘⇧R</kbd> / <kbd>Ctrl+Shift+R</kbd>. يُحفظ التسجيل تلقائياً كل ثانيتين.</p></div>
+      <div><b>عدّل</b><p>يفتح المحرر والتكبيرات جاهزة على الشريط الزمني. حرّكها، غيّر قوتها، أو بدّل الخلفية والنسبة بنقرة.</p></div>
+      <div><b>صدّر</b><p>MP4 بدقة 720p أو 1080p أو 4K، بمعدل بت مرتفع حتى تبقى الكتابة مقروءة على الهاتف.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="install">
+  <div class="wrap">
+    <h2>التثبيت وأول تشغيل</h2>
+    <p class="sub">نسخة تجريبية غير موقّعة من Apple وMicrosoft بعد، لذلك يطلب النظام تأكيداً مرة واحدة فقط.</p>
+    <div class="tabs" role="tablist">
+      <button class="tab" role="tab" id="t-mac" aria-selected="true" data-os="mac">Mac</button>
+      <button class="tab" role="tab" id="t-win" aria-selected="false" data-os="win">Windows</button>
+    </div>
+    <div class="os" data-panel="mac">
+      <div class="card">
+        <h3>تثبيت على Mac</h3>
+        <ol>
+          <li>افتح ملف <b>.dmg</b> واسحب Recast إلى مجلد التطبيقات.</li>
+          <li>افتح Recast. إن ظهرت رسالة أن Apple لا يمكنها التحقق منه، اضغط «تم».</li>
+          <li>افتح الإعدادات ← الخصوصية والأمان، وانزل إلى الأسفل، ثم اضغط «فتح على أي حال» بجانب Recast.</li>
+        </ol>
+        <div class="note">لا تعرف نوع جهازك؟ من قائمة Apple ← حول هذا الماك: إن ظهر <b>Apple M1</b> أو أحدث فاختر نسخة Apple Silicon، وإن ظهر <b>Intel</b> فاختر نسخة Intel.</div>
+      </div>
+      <div class="card">
+        <h3>الأذونات (مرة واحدة)</h3>
+        <ol>
+          <li><b>تسجيل الشاشة:</b> فعّل Recast، ثم أغلق التطبيق وافتحه من جديد.</li>
+          <li><b>إمكانية الوصول:</b> ليعرف التطبيق أين تنقر، فيبني التكبير التلقائي.</li>
+          <li><b>الميكروفون:</b> لتسجيل صوتك مع الشرح.</li>
+        </ol>
+        <div class="note">شاشة البداية في Recast تعرض كل إذن ناقص مع زر يفتح مكانه في الإعدادات مباشرة.</div>
+      </div>
+    </div>
+    <div class="os" data-panel="win" hidden>
+      <div class="card">
+        <h3>تثبيت على Windows</h3>
+        <ol>
+          <li>شغّل <b>Recast-Setup-win-x64.exe</b>.</li>
+          <li>إن ظهرت شاشة «Windows protected your PC» اضغط <b>More info</b> ثم <b>Run anyway</b>.</li>
+          <li>اختر مكان التثبيت، وسيظهر Recast على سطح المكتب وفي قائمة ابدأ.</li>
+        </ol>
+        <div class="note">النسخة المضغوطة <b>.zip</b> لا تحتاج تثبيتاً: فك الضغط وشغّل <b>Recast.exe</b>.</div>
+      </div>
+      <div class="card">
+        <h3>قبل أول تسجيل</h3>
+        <ol>
+          <li>لا يحتاج Windows أذونات خاصة لتسجيل الشاشة أو النقرات.</li>
+          <li>تأكد من تفعيل الميكروفون في الإعدادات ← الخصوصية ← الميكروفون.</li>
+          <li>جرّب تسجيلاً قصيراً، ثم صدّر بدقة 1080p.</li>
+        </ol>
+      </div>
+    </div>
+    <div class="req">
+      <div><b>Mac:</b> macOS 12 أو أحدث، Apple Silicon أو Intel.</div>
+      <div><b>Windows:</b> Windows 10 أو 11 بنظام 64-بت.</div>
+      <div><b>المساحة:</b> نحو 400 ميغابايت للتطبيق، ومساحة إضافية للتسجيلات.</div>
+    </div>
+  </div>
+</section>
+
+<footer class="band">
+  <div class="wrap">
+    <span>Recast · ستوديو تسجيل الشاشة للمدرب، من رحلة الخبير</span>
+    <span>كل التسجيلات تبقى على جهازك</span>
+  </div>
+</footer>
+
+<script>
+{
+  const BASE = 'https://github.com/ramdanimehdi/recast/releases/latest/download/'
+  const FILES = {
+    macArm: { file: 'Recast-mac-arm64.dmg', label: 'تنزيل لـ Mac (Apple Silicon)', size: '117 MB', short: 'Mac Apple Silicon' },
+    macIntel: { file: 'Recast-mac-x64.dmg', label: 'تنزيل لـ Mac (Intel)', size: '124 MB', short: 'Mac Intel' },
+    winSetup: { file: 'Recast-Setup-win-x64.exe', label: 'تنزيل لـ Windows', size: 'نحو 110 MB', short: 'Windows (مثبّت)' },
+    winZip: { file: 'Recast-win-x64.zip', label: 'تنزيل لـ Windows (zip)', size: '149 MB', short: 'Windows (zip)' }
+  }
+  const ua = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent || ''
+  const os = /win/i.test(ua) ? 'win' : 'mac'
+  const order = os === 'win' ? ['winSetup', 'winZip', 'macArm', 'macIntel'] : ['macArm', 'macIntel', 'winSetup', 'winZip']
+  const first = FILES[order[0]]
+  const primary = document.getElementById('primary')
+  primary.href = BASE + first.file
+  document.getElementById('primaryText').textContent = first.label
+  document.getElementById('primarySize').textContent = first.size
+  const alts = document.getElementById('alts')
+  alts.textContent = 'أو: '
+  order.slice(1).forEach((k) => {
+    const a = document.createElement('a')
+    a.href = BASE + FILES[k].file
+    a.textContent = FILES[k].short
+    alts.appendChild(a)
+  })
+
+  const tabs = Array.from(document.querySelectorAll('.tab'))
+  const show = (which) => {
+    tabs.forEach((t) => t.setAttribute('aria-selected', String(t.dataset.os === which)))
+    document.querySelectorAll('[data-panel]').forEach((p) => { p.hidden = p.dataset.panel !== which })
+  }
+  tabs.forEach((t) => t.addEventListener('click', () => show(t.dataset.os)))
+  show(os)
+}
+</script>
+</body>
+</html>

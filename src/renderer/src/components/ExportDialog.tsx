@@ -1,0 +1,170 @@
+import { useRef, useState } from 'react'
+import type { ExportSettings } from '@shared/types'
+import { outputSize } from '@/engine/compositor'
+import { ExportCancelled, exportProject, targetBitrate, type ExportProgress, type ExportResult } from '@/engine/exporter'
+import { useEditor } from '@/lib/editorStore'
+import { formatTime } from '@/lib/media'
+
+type Phase = { kind: 'setup' } | { kind: 'running'; p: ExportProgress | null } | { kind: 'done'; r: ExportResult } | { kind: 'error'; msg: string }
+
+export function ExportDialog({ onClose }: { onClose: () => void }): React.JSX.Element {
+  const project = useEditor((s) => s.project)!
+  const mouse = useEditor((s) => s.mouse)!
+  const { update } = useEditor.getState()
+  const [phase, setPhase] = useState<Phase>({ kind: 'setup' })
+  const abort = useRef<AbortController | null>(null)
+
+  const settings = project.export
+  const size = outputSize(project.aspect, settings.resolution)
+  const setSettings = (patch: Partial<ExportSettings>): void =>
+    update((p) => {
+      p.export = { ...p.export, ...patch }
+    })
+
+  const run = async (): Promise<void> => {
+    const safeName = project.name.replace(/[\\/:*?"<>|]/g, '-')
+    const path = await window.recast.exporter.choosePath(`${safeName} ${project.aspect.replace(':', 'x')}.mp4`)
+    if (!path) return
+    useEditor.getState().setPlaying(false)
+    abort.current = new AbortController()
+    setPhase({ kind: 'running', p: null })
+    try {
+      const r = await exportProject(project, mouse, path, (p) => setPhase({ kind: 'running', p }), abort.current.signal)
+      setPhase({ kind: 'done', r })
+    } catch (err) {
+      if (err instanceof ExportCancelled) setPhase({ kind: 'setup' })
+      else setPhase({ kind: 'error', msg: err instanceof Error ? err.message : String(err) })
+    }
+  }
+
+  const running = phase.kind === 'running'
+  const eta =
+    phase.kind === 'running' && phase.p && phase.p.fps > 0
+      ? (phase.p.totalFrames - phase.p.frame) / phase.p.fps
+      : null
+
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 backdrop-blur-sm">
+      <div className="w-[440px] rounded-2xl bg-ink-850 p-6 shadow-2xl ring-1 ring-white/10">
+        <h2 className="mb-1 text-lg font-extrabold">تصدير الفيديو</h2>
+        <p className="mb-5 text-xs text-ink-400">MP4 (H.264) بمعدل بت مرتفع لتبقى الكتابة حادة، مع تسريع العتاد إن توفر.</p>
+
+        {phase.kind === 'setup' && (
+          <>
+            <div className="mb-4">
+              <div className="mb-2 text-xs font-medium text-ink-300">الدقة</div>
+              <div className="flex gap-2">
+                {([720, 1080, 2160] as const).map((r) => (
+                  <button
+                    key={r}
+                    onClick={() => setSettings({ resolution: r })}
+                    className={`flex-1 rounded-lg py-2 text-sm ${settings.resolution === r ? 'bg-ember-500 text-white' : 'bg-ink-700 hover:bg-ink-600'}`}
+                  >
+                    {r === 2160 ? '4K' : `${r}p`}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="mb-4">
+              <div className="mb-2 text-xs font-medium text-ink-300">الإطارات في الثانية</div>
+              <div className="flex gap-2">
+                {([30, 60] as const).map((f) => (
+                  <button
+                    key={f}
+                    onClick={() => setSettings({ fps: f })}
+                    className={`num flex-1 rounded-lg py-2 text-sm ${settings.fps === f ? 'bg-ember-500 text-white' : 'bg-ink-700 hover:bg-ink-600'}`}
+                  >
+                    {f} fps
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="mb-6 rounded-lg bg-ink-800 p-3 text-xs text-ink-300">
+              <div className="flex justify-between">
+                <span>المقاس</span>
+                <span className="num">
+                  {size.width}×{size.height} · {project.aspect}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>معدل البت</span>
+                <span className="num">{Math.round(targetBitrate(size.width, size.height, settings.fps) / 1e6)} Mbps</span>
+              </div>
+              <div className="flex justify-between">
+                <span>المدة</span>
+                <span className="num">{formatTime(project.duration)}</span>
+              </div>
+            </div>
+            <div className="flex gap-2">
+              <button className="flex-1 rounded-xl bg-ember-500 py-3 font-bold text-white hover:bg-ember-400" onClick={() => void run()}>
+                اختر مكان الحفظ وصدّر
+              </button>
+              <button className="rounded-xl px-4 text-sm text-ink-300 hover:bg-ink-700" onClick={onClose}>
+                إغلاق
+              </button>
+            </div>
+          </>
+        )}
+
+        {running && (
+          <div>
+            <div className="mb-2 flex justify-between text-sm">
+              <span>جارٍ التصدير…</span>
+              <span className="num">{Math.round((phase.p?.progress ?? 0) * 100)}%</span>
+            </div>
+            <div className="mb-2 h-2 overflow-hidden rounded-full bg-ink-700">
+              <div className="h-full bg-ember-500 transition-[width]" style={{ width: `${(phase.p?.progress ?? 0) * 100}%` }} />
+            </div>
+            <div className="mb-5 flex justify-between text-xs text-ink-400">
+              <span className="num">{phase.p ? `${phase.p.fps.toFixed(0)} إطار/ث` : 'تجهيز…'}</span>
+              {eta !== null && <span>متبقٍ تقريباً <span className="num">{formatTime(eta)}</span></span>}
+            </div>
+            <button className="w-full rounded-xl bg-ink-700 py-2.5 text-sm hover:bg-ink-600" onClick={() => abort.current?.abort()}>
+              إلغاء
+            </button>
+          </div>
+        )}
+
+        {phase.kind === 'done' && (
+          <div>
+            <div className="mb-4 rounded-xl bg-teal-500/15 p-4 text-sm text-teal-400">
+              الفيديو جاهز ✓ — <span className="num">{phase.r.width}×{phase.r.height}</span> في{' '}
+              <span className="num">{formatTime(phase.r.seconds)}</span>
+              {phase.r.audioCodec ? ` · صوت ${phase.r.audioCodec}` : ' · بلا صوت'}
+            </div>
+            {phase.r.warnings.map((w) => (
+              <p key={w} className="mb-2 text-xs text-gold-500">
+                {w}
+              </p>
+            ))}
+            <div className="flex gap-2">
+              <button
+                className="flex-1 rounded-xl bg-ember-500 py-3 font-bold text-white hover:bg-ember-400"
+                onClick={() => void window.recast.exporter.reveal(phase.r.path)}
+              >
+                إظهار في المجلد
+              </button>
+              <button className="rounded-xl px-4 text-sm text-ink-300 hover:bg-ink-700" onClick={onClose}>
+                تم
+              </button>
+            </div>
+          </div>
+        )}
+
+        {phase.kind === 'error' && (
+          <div>
+            <div className="mb-4 rounded-xl bg-red-500/10 p-4 text-sm text-red-300">تعذر التصدير: {phase.msg}</div>
+            <div className="flex gap-2">
+              <button className="flex-1 rounded-xl bg-ink-700 py-2.5 text-sm hover:bg-ink-600" onClick={() => setPhase({ kind: 'setup' })}>
+                رجوع
+              </button>
+              <button className="rounded-xl px-4 text-sm text-ink-300 hover:bg-ink-700" onClick={onClose}>
+                إغلاق
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
