@@ -43,5 +43,9 @@
   "allowScripts": {
     "uiohook-napi": false,
     "electron-winstaller": false
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ramdanimehdi/recast.git"
   }
 }
