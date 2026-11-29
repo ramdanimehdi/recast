@@ -95,6 +95,40 @@ export interface ZoomSegment {
   center?: { x: number; y: number }
 }
 
+export type CameraShape = 'circle' | 'square' | 'portrait' | 'cutout'
+
+/**
+ * Where the camera is at time t. x/y = centre as a fraction of the frame (the display while
+ * recording, the output canvas in the editor), size = height as a fraction of the frame's
+ * shorter side. Recorded live while the coach drags/resizes the bubble.
+ */
+export interface CameraKeyframe {
+  t: number
+  x: number
+  y: number
+  size: number
+  shape: CameraShape
+}
+
+export type CameraBackground = 'original' | 'blur' | 'brand' | 'preset' | 'image'
+
+export interface CameraSettings {
+  file: string
+  /** Seconds the camera started after the screen (negative = before). */
+  offset: number
+  enabled: boolean
+  mirror: boolean
+  background: CameraBackground
+  /** Virtual background from the built-in library (when background = 'preset'). */
+  presetId?: string
+  imageFile: string | null
+  /** Person-mask threshold 0..1 (higher = stricter). */
+  sensitivity: number
+  /** Edge feathering 0..1. */
+  softness: number
+  keyframes: CameraKeyframe[]
+}
+
 export interface ExportSettings {
   resolution: 720 | 1080 | 2160
   fps: 30 | 60
@@ -109,7 +143,10 @@ export interface Project {
   media: {
     screen: string // file name inside the session folder
     mic: string | null
+    /** Seconds the mic started after the screen (negative = before). */
+    micOffset?: number
   }
+  camera?: CameraSettings | null
   videoSize: { width: number; height: number }
   aspect: AspectRatio
   style: BrandStyle
@@ -133,6 +170,10 @@ export interface RecordingOptions {
   sourceId: string
   displayId: string
   micDeviceId: string | null
+  cameraDeviceId: string | null
+  cameraShape: CameraShape
+  cameraBackground: CameraBackground
+  cameraPreset: string
   fps: 30 | 60
   styleId: string
 }
@@ -150,3 +191,13 @@ export type ControlState =
   | { phase: 'countdown'; seconds: number }
   | { phase: 'recording'; elapsed: number; paused: boolean }
   | { phase: 'processing'; message: string }
+
+/** State pushed to the floating camera bubble window. */
+export interface BubbleState {
+  deviceId: string
+  shape: CameraShape
+  mirror: boolean
+  background: CameraBackground
+  presetId: string
+  styleId: string
+}

@@ -55,25 +55,25 @@ function roundedRect(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingCon
   ctx.roundRect(r.x, r.y, r.w, r.h, radius)
 }
 
-type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D
+export type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D
 
-function paintBackground(ctx: Ctx, style: BrandStyle, W: number, H: number): void {
+export function paintBackground(ctx: Ctx, style: BrandStyle, W: number, H: number, x = 0, y = 0): void {
   const bg = style.background
   if (bg.kind === 'color' || bg.colors.length < 2) {
     ctx.fillStyle = bg.colors[0] ?? '#000'
-    ctx.fillRect(0, 0, W, H)
+    ctx.fillRect(x, y, W, H)
     return
   }
   const rad = (bg.angle * Math.PI) / 180
-  const cx = W / 2
-  const cy = H / 2
+  const cx = x + W / 2
+  const cy = y + H / 2
   const len = (Math.abs(W * Math.sin(rad)) + Math.abs(H * Math.cos(rad))) / 2
   const dx = Math.sin(rad) * len
   const dy = -Math.cos(rad) * len
   const g = ctx.createLinearGradient(cx - dx, cy - dy, cx + dx, cy + dy)
   bg.colors.forEach((c, i) => g.addColorStop(i / (bg.colors.length - 1), c))
   ctx.fillStyle = g
-  ctx.fillRect(0, 0, W, H)
+  ctx.fillRect(x, y, W, H)
 }
 
 export interface DrawInput {

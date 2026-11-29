@@ -1,5 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type {
+  BubbleState,
+  CameraShape,
   CaptureSource,
   ControlState,
   DisplayInfo,
@@ -25,6 +27,7 @@ const api = {
     shortcuts: { record: string; pause: string }
   }> => ipcRenderer.invoke('app:info'),
 
+  relaunch: (): Promise<void> => ipcRenderer.invoke('app:relaunch'),
   sources: (): Promise<{ sources: CaptureSource[]; error?: string }> => ipcRenderer.invoke('sources:list'),
   displays: (): Promise<DisplayInfo[]> => ipcRenderer.invoke('displays:list'),
   permissions: (): Promise<PermissionState> => ipcRenderer.invoke('perm:get'),
@@ -32,15 +35,20 @@ const api = {
     ipcRenderer.invoke('perm:request', kind),
 
   rec: {
-    begin: (opts: RecordingOptions): Promise<{ sessionId: string; display: DisplayInfo }> =>
+    begin: (opts: RecordingOptions): Promise<{ sessionId: string; display: DisplayInfo; nativeScreen: boolean }> =>
       ipcRenderer.invoke('rec:begin', opts),
     started: (): Promise<void> => ipcRenderer.invoke('rec:started'),
-    chunk: (track: 'screen' | 'mic', data: Uint8Array): Promise<void> => ipcRenderer.invoke('rec:chunk', track, data),
+    trackStarted: (track: 'mic' | 'camera'): Promise<void> => ipcRenderer.invoke('rec:track-started', track),
+    cameraFinished: (): Promise<void> => ipcRenderer.invoke('rec:camera-finished'),
+    chunk: (track: 'screen' | 'mic' | 'camera', data: Uint8Array): Promise<void> =>
+      ipcRenderer.invoke('rec:chunk', track, data),
     finished: (duration: number): Promise<Project> => ipcRenderer.invoke('rec:finished', duration),
     cancel: (reason?: string): Promise<void> => ipcRenderer.invoke('rec:cancel', reason),
     setPaused: (paused: boolean): Promise<void> => ipcRenderer.invoke('rec:set-paused', paused),
     stop: (): Promise<void> => ipcRenderer.invoke('rec:stop'),
-    onCommand: (cb: (cmd: 'go' | 'stop' | 'pause' | 'resume' | 'cancel') => void) => on('recorder:command', cb),
+    onCommand: (
+      cb: (cmd: 'go' | 'stop' | 'pause' | 'resume' | 'cancel', payload?: { screen: 'native' | 'renderer' }) => void
+    ) => on('recorder:command', cb),
     onShortcut: (cb: (name: 'record') => void) => on('shortcut', cb)
   },
 
@@ -49,7 +57,16 @@ const api = {
     command: (cmd: 'pause' | 'resume' | 'stop'): void => ipcRenderer.send('control:command', cmd)
   },
 
+  bubble: {
+    onState: (cb: (s: BubbleState) => void) => on('bubble:state', cb),
+    resize: (height: number): Promise<void> => ipcRenderer.invoke('bubble:resize', height),
+    moveTo: (x: number, y: number): Promise<void> => ipcRenderer.invoke('bubble:move', x, y),
+    setShape: (shape: CameraShape): Promise<void> => ipcRenderer.invoke('bubble:shape', shape)
+  },
+
   sessions: {
+    saveAsset: (id: string, name: string, data: Uint8Array): Promise<string> =>
+      ipcRenderer.invoke('sessions:asset', id, name, data),
     list: (): Promise<SessionSummary[]> => ipcRenderer.invoke('sessions:list'),
     load: (id: string): Promise<{ project: Project; mouse: MouseTrack }> => ipcRenderer.invoke('sessions:load', id),
     save: (project: Project): Promise<void> => ipcRenderer.invoke('sessions:save', project),

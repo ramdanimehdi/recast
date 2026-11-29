@@ -11,7 +11,8 @@ import {
   ipcMain,
   screen,
   session,
-  shell
+  shell,
+  systemPreferences
 } from 'electron'
 import type {
   CaptureSource,
@@ -20,7 +21,10 @@ import type {
   Project,
   RecordingOptions
 } from '@shared/types'
+import type { CameraShape } from '@shared/types'
+import { CameraBubble, layoutPath } from './bubble'
 import { InputTracker } from './input-tracker'
+import { NativeScreenCapture, nativeHelperPath } from './native-capture'
 import { handleMediaProtocol, registerMediaScheme } from './media-protocol'
 import { getPermissions, requestPermission } from './permissions'
 import {
@@ -39,6 +43,10 @@ const COUNTDOWN_SECONDS = SELFTEST ? 1 : 3
 const SHORTCUT_RECORD = 'CommandOrControl+Shift+R'
 const SHORTCUT_PAUSE = 'CommandOrControl+Shift+P'
 
+// A development copy must never share the single-instance lock or settings with the
+// installed app, otherwise opening the installed Recast just focuses the dev window.
+if (!app.isPackaged) app.setPath('userData', join(app.getPath('appData'), 'Recast Dev'))
+
 if (SELFTEST) {
   const dir = join(tmpdir(), `recast-selftest-${Date.now()}`)
   mkdirSync(dir, { recursive: true })
@@ -55,8 +63,15 @@ interface Active {
   session: ActiveSession
   tracker: InputTracker
   display: DisplayInfo
+  opts: RecordingOptions
   phase: 'countdown' | 'recording' | 'stopping'
   ticker: NodeJS.Timeout | null
+  native: NativeScreenCapture | null
+  bubble: CameraBubble | null
+  /** performance.now() when each track really started, to line them up afterwards. */
+  starts: Partial<Record<'screen' | 'mic' | 'camera', number>>
+  cameraDone: Promise<void>
+  resolveCameraDone: () => void
 }
 let active: Active | null = null
 
@@ -177,15 +192,66 @@ async function listSources(): Promise<{ sources: CaptureSource[]; error?: string
 
 // ───────────────────────── recording lifecycle ─────────────────────────
 
-async function beginRecording(opts: RecordingOptions): Promise<{ sessionId: string; display: DisplayInfo }> {
+function sendBubble(channel: string, ...args: unknown[]): void {
+  const w = active?.bubble?.win
+  if (w && !w.isDestroyed()) w.webContents.send(channel, ...args)
+}
+
+/** Recorder windows: the main window (screen fallback + mic) and the camera bubble. */
+function sendRecorders(cmd: string, payload?: unknown): void {
+  sendMain('recorder:command', cmd, payload)
+  sendBubble('recorder:command', cmd, payload)
+}
+
+async function beginRecording(
+  opts: RecordingOptions
+): Promise<{ sessionId: string; display: DisplayInfo; nativeScreen: boolean }> {
   if (active) throw new Error('يوجد تسجيل قيد التشغيل بالفعل')
+  await ensureMediaAccess(opts)
   const d =
     screen.getAllDisplays().find((x) => String(x.id) === opts.displayId) ?? screen.getPrimaryDisplay()
   const display = toDisplayInfo(d)
   const sess = await ActiveSession.create(opts, display)
   const tracker = new InputTracker(display, join(sess.dir, 'mouse.ndjson'))
+  const helper = SELFTEST ? null : nativeHelperPath()
   pendingSourceId = opts.sourceId
-  active = { session: sess, tracker, display, phase: 'countdown', ticker: null }
+  let resolveCameraDone = (): void => undefined
+  const cameraDone = opts.cameraDeviceId
+    ? new Promise<void>((r) => (resolveCameraDone = r))
+    : Promise.resolve()
+  const a: Active = {
+    session: sess,
+    tracker,
+    display,
+    opts,
+    phase: 'countdown',
+    ticker: null,
+    native: helper ? new NativeScreenCapture(helper) : null,
+    bubble: null,
+    starts: {},
+    cameraDone,
+    resolveCameraDone: () => resolveCameraDone()
+  }
+  active = a
+
+  if (opts.cameraDeviceId && !SELFTEST) {
+    a.bubble = new CameraBubble(
+      display,
+      {
+        deviceId: opts.cameraDeviceId,
+        shape: opts.cameraShape,
+        mirror: true,
+        background: opts.cameraBackground ?? 'original',
+        presetId: opts.cameraPreset ?? 'studio',
+        styleId: opts.styleId
+      },
+      () => a.tracker.now(),
+      layoutPath(sess.dir),
+      (w) => loadRoute(w, 'bubble'),
+      webPreferences()
+    )
+    a.bubble.show()
+  }
 
   if (!SELFTEST) {
     const ctl = getControlWindow(display)
@@ -196,7 +262,7 @@ async function beginRecording(opts: RecordingOptions): Promise<{ sessionId: stri
   sendControl({ phase: 'countdown', seconds: left })
   const cd = setInterval(() => {
     left -= 1
-    if (!active || active.phase !== 'countdown') {
+    if (active !== a || a.phase !== 'countdown') {
       clearInterval(cd)
       return
     }
@@ -204,52 +270,111 @@ async function beginRecording(opts: RecordingOptions): Promise<{ sessionId: stri
       sendControl({ phase: 'countdown', seconds: left })
     } else {
       clearInterval(cd)
-      sendMain('recorder:command', 'go')
+      void goLive(a)
     }
   }, 1000)
-  return { sessionId: sess.meta.id, display }
+  return { sessionId: sess.meta.id, display, nativeScreen: !!a.native }
 }
 
-function onRecorderStarted(): void {
-  if (!active) return
-  active.phase = 'recording'
-  active.tracker.start()
-  const a = active
+/** Countdown finished: start the screen first, then the mic and camera recorders. */
+/**
+ * macOS only shows the camera/microphone prompt when the app asks for it. Without this, a camera
+ * with "not determined" access opens but delivers no frames (black bubble, nothing recorded).
+ */
+async function ensureMediaAccess(opts: RecordingOptions): Promise<void> {
+  if (process.platform !== 'darwin' || SELFTEST) return
+  const ask = async (kind: 'camera' | 'microphone', label: string): Promise<void> => {
+    const status = systemPreferences.getMediaAccessStatus(kind)
+    if (status === 'granted') return
+    if (status === 'not-determined' && (await systemPreferences.askForMediaAccess(kind))) return
+    throw new Error(
+      `لم يُسمح لـ Recast باستخدام ${label}. افتح إعدادات النظام ← الخصوصية والأمان ← ${label}، فعّل Recast، ثم اضغط «إعادة تشغيل Recast».`
+    )
+  }
+  if (opts.cameraDeviceId) await ask('camera', 'الكاميرا')
+  if (opts.micDeviceId) await ask('microphone', 'الميكروفون')
+}
+
+async function goLive(a: Active): Promise<void> {
+  if (a.native) {
+    try {
+      await a.native.start(
+        { displayId: a.display.id, out: join(a.session.dir, 'screen.raw.mov'), fps: a.opts.fps },
+        () => onScreenStarted(a)
+      )
+      if (active !== a) return
+      sendRecorders('go', { screen: 'native' })
+      return
+    } catch (err) {
+      console.warn('[recast] native capture failed, falling back to Chromium capture:', err)
+      a.native.kill()
+      a.native = null
+    }
+  }
+  if (active === a) sendRecorders('go', { screen: 'renderer' })
+}
+
+function onScreenStarted(a: Active): void {
+  if (a.starts.screen !== undefined) return
+  a.starts.screen = performance.now()
+  a.phase = 'recording'
+  a.tracker.start()
   a.ticker = setInterval(() => {
     sendControl({ phase: 'recording', elapsed: a.tracker.now(), paused: a.tracker.paused })
   }, 250)
 }
 
+function onTrackStarted(track: 'mic' | 'camera'): void {
+  if (!active) return
+  active.starts[track] = performance.now()
+}
+
 function setPaused(paused: boolean): void {
   if (!active || active.phase !== 'recording') return
-  if (paused) active.tracker.pause()
-  else active.tracker.resume()
-  sendMain('recorder:command', paused ? 'pause' : 'resume')
+  if (paused) {
+    active.tracker.pause()
+    active.native?.pause()
+  } else {
+    active.tracker.resume()
+    active.native?.resume()
+  }
+  sendRecorders(paused ? 'pause' : 'resume')
   sendControl({ phase: 'recording', elapsed: active.tracker.now(), paused })
 }
 
 function requestStop(): void {
   if (!active) return
   if (active.phase === 'countdown') {
-    sendMain('recorder:command', 'cancel')
+    sendRecorders('cancel')
+    if (!active.native || active.starts.screen === undefined) void cancelRecording()
     return
   }
-  if (active.phase === 'recording') sendMain('recorder:command', 'stop')
+  if (active.phase === 'recording') sendRecorders('stop')
 }
 
-async function finishRecording(duration: number): Promise<Project> {
+async function finishRecording(rendererDuration: number): Promise<Project> {
   if (!active) throw new Error('لا يوجد تسجيل نشط')
   const a = active
   a.phase = 'stopping'
   if (a.ticker) clearInterval(a.ticker)
   sendControl({ phase: 'processing', message: 'جارٍ حفظ التسجيل…' })
   try {
+    let duration = rendererDuration
+    if (a.native) {
+      const r = await a.native.stop()
+      if (r.duration > 0) duration = r.duration
+    }
+    await Promise.race([a.cameraDone, new Promise((r) => setTimeout(r, 15000))])
+    await a.bubble?.close()
     const mouse = await a.tracker.stop(duration)
     await a.session.closeWriters()
-    const project = await finalizeSession(a.session.meta.id, mouse, (message) =>
+    const base = a.starts.screen ?? 0
+    const off = (k: 'mic' | 'camera'): number =>
+      a.starts[k] !== undefined && a.starts.screen !== undefined ? (a.starts[k]! - base) / 1000 : 0
+    await a.session.update({ offsets: { mic: off('mic'), camera: off('camera') } })
+    return await finalizeSession(a.session.meta.id, mouse, (message) =>
       sendControl({ phase: 'processing', message })
     )
-    return project
   } finally {
     active = null
     pendingSourceId = null
@@ -265,6 +390,9 @@ async function cancelRecording(reason?: string): Promise<void> {
   active = null
   pendingSourceId = null
   if (a.ticker) clearInterval(a.ticker)
+  a.native?.kill()
+  a.resolveCameraDone()
+  await a.bubble?.close().catch(() => undefined)
   await a.tracker.stop().catch(() => undefined)
   await a.session.discard().catch(() => undefined)
   controlWin?.hide()
@@ -292,13 +420,30 @@ function registerIpc(): void {
   ipcMain.handle('displays:list', () => screen.getAllDisplays().map(toDisplayInfo))
   ipcMain.handle('perm:get', () => getPermissions())
   ipcMain.handle('perm:request', (_e, kind) => requestPermission(kind))
+  ipcMain.handle('app:relaunch', () => {
+    app.relaunch()
+    app.exit(0)
+  })
 
   ipcMain.handle('rec:begin', (_e, opts: RecordingOptions) => beginRecording(opts))
-  ipcMain.handle('rec:started', () => onRecorderStarted())
+  ipcMain.handle('rec:started', () => {
+    if (active && !active.native) onScreenStarted(active)
+  })
+  ipcMain.handle('rec:track-started', (_e, track: 'mic' | 'camera') => onTrackStarted(track))
+  ipcMain.handle('rec:camera-finished', () => active?.resolveCameraDone())
   ipcMain.handle('rec:chunk', async (_e, track: TrackName, data: Uint8Array) => {
     if (!active) return
-    if (track !== 'screen' && track !== 'mic') throw new Error('bad track')
+    if (track !== 'screen' && track !== 'mic' && track !== 'camera') throw new Error('bad track')
     await active.session.appendChunk(track, data)
+  })
+  ipcMain.handle('bubble:resize', (_e, height: number) => active?.bubble?.resize(height))
+  ipcMain.handle('bubble:move', (_e, x: number, y: number) => active?.bubble?.moveTo(x, y))
+  ipcMain.handle('bubble:shape', (_e, shape: CameraShape) => active?.bubble?.setShape(shape))
+  ipcMain.handle('sessions:asset', async (_e, id: string, name: string, data: Uint8Array) => {
+    const safe = name.replace(/[^\w.\-]+/g, '_').slice(-80)
+    const { writeFile } = await import('node:fs/promises')
+    await writeFile(join(sessionDir(id), safe), data)
+    return safe
   })
   ipcMain.handle('rec:finished', (_e, duration: number) => finishRecording(duration))
   ipcMain.handle('rec:cancel', (_e, reason?: string) => cancelRecording(reason))

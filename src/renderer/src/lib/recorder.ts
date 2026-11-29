@@ -17,9 +17,9 @@ export function recordingBitrate(width: number, height: number, fps: number): nu
   return Math.round(Math.min(80e6, Math.max(8e6, width * height * fps * 0.1)))
 }
 
-/** Captures the chosen screen at its native pixel size (Retina included). */
+/** Captures the chosen screen at its native pixel size (Retina included). Used on Windows and as the Mac fallback. */
 export async function getScreenStream(display: DisplayInfo, fps: number): Promise<MediaStream> {
-  const stream = await navigator.mediaDevices.getDisplayMedia({
+  return navigator.mediaDevices.getDisplayMedia({
     audio: false,
     video: {
       width: { ideal: display.pixelWidth, max: display.pixelWidth },
@@ -27,7 +27,6 @@ export async function getScreenStream(display: DisplayInfo, fps: number): Promis
       frameRate: { ideal: fps, max: fps }
     }
   })
-  return stream
 }
 
 export async function getMicStream(deviceId: string): Promise<MediaStream> {
@@ -44,109 +43,162 @@ export async function getMicStream(deviceId: string): Promise<MediaStream> {
   })
 }
 
-type Track = 'screen' | 'mic'
+export async function getCameraStream(deviceId: string): Promise<MediaStream> {
+  return navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: {
+      deviceId: { exact: deviceId },
+      // 720p is plenty for a camera bubble and keeps the encoder light while the screen records
+      width: { ideal: 1280 },
+      height: { ideal: 720 },
+      frameRate: { ideal: 30 }
+    }
+  })
+}
+
+export type TrackName = 'screen' | 'mic' | 'camera'
 
 /**
- * Records the screen and the microphone as two separate files. Every 2 seconds the
- * recorded chunk is handed to the main process and appended to disk, so a crash loses
- * at most ~2 s.
+ * Records one stream to its own file. Every 2 seconds the recorded chunk is handed to the
+ * main process and appended to disk, so a crash loses at most ~2 s.
  */
-export class Recorder {
-  private recorders: { track: Track; rec: MediaRecorder; stream: MediaStream }[] = []
-  private writes: Record<Track, Promise<void>> = { screen: Promise.resolve(), mic: Promise.resolve() }
+export class TrackRecorder {
+  private rec!: MediaRecorder
+  private writes: Promise<void> = Promise.resolve()
   private writeError: unknown = null
-  private startTime = 0
-  private pausedAt = 0
-  private pausedTotal = 0
-  readonly videoMime = pickVideoMime()
+  private bytes = 0
+  private candidate = 0
+  private onStarted?: () => void
+  private paused = false
 
+  /**
+   * @param mimeTypes formats to try in order. Some encoders (e.g. H.264 for a camera on some
+   *   Macs) start without error but produce empty data; the next format is then used.
+   */
   constructor(
-    private screen: MediaStream,
-    private mic: MediaStream | null,
-    private fps: number
-  ) {}
-
-  get screenSettings(): MediaTrackSettings {
-    return this.screen.getVideoTracks()[0]?.getSettings() ?? {}
+    readonly track: TrackName,
+    readonly stream: MediaStream,
+    private mimeTypes: string[],
+    private bitsPerSecond: { video?: number; audio?: number }
+  ) {
+    this.mimeTypes = mimeTypes.filter((m) => MediaRecorder.isTypeSupported(m))
+    if (this.mimeTypes.length === 0) this.mimeTypes = ['']
+    this.create()
   }
 
-  start(onStarted: () => void): void {
-    const s = this.screenSettings
-    const w = s.width ?? 1920
-    const h = s.height ?? 1080
-    const screenRec = new MediaRecorder(this.screen, {
-      mimeType: this.videoMime,
-      videoBitsPerSecond: recordingBitrate(w, h, this.fps)
+  get mimeType(): string {
+    return this.mimeTypes[this.candidate]
+  }
+
+  private create(): void {
+    const mimeType = this.mimeTypes[this.candidate]
+    this.rec = new MediaRecorder(this.stream, {
+      ...(mimeType ? { mimeType } : {}),
+      videoBitsPerSecond: this.bitsPerSecond.video,
+      audioBitsPerSecond: this.bitsPerSecond.audio
     })
-    this.recorders.push({ track: 'screen', rec: screenRec, stream: this.screen })
-    if (this.mic) {
-      const micRec = new MediaRecorder(this.mic, { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 160_000 })
-      this.recorders.push({ track: 'mic', rec: micRec, stream: this.mic })
-    }
-    for (const { track, rec } of this.recorders) {
-      rec.ondataavailable = (e) => {
-        if (e.data.size === 0) return
-        const blob = e.data
-        this.writes[track] = this.writes[track].then(async () => {
-          try {
-            const buf = new Uint8Array(await blob.arrayBuffer())
-            await window.recast.rec.chunk(track, buf)
-          } catch (err) {
-            this.writeError = err
-          }
-        })
+    const rec = this.rec
+    rec.ondataavailable = (e) => {
+      if (rec !== this.rec) return
+      if (e.data.size === 0) {
+        // Nothing written yet and this format gives nothing: switch format and start again.
+        if (this.bytes === 0 && rec.state === 'recording' && this.candidate < this.mimeTypes.length - 1) {
+          console.warn(`[recast] ${this.track}: ${this.mimeType} produced no data, trying the next format`)
+          this.candidate++
+          rec.ondataavailable = null
+          rec.onstart = null
+          rec.stop()
+          this.create()
+          this.start(this.onStarted)
+        }
+        return
       }
+      this.bytes += e.data.size
+      const blob = e.data
+      this.writes = this.writes.then(async () => {
+        try {
+          await window.recast.rec.chunk(this.track, new Uint8Array(await blob.arrayBuffer()))
+        } catch (err) {
+          this.writeError = err
+        }
+      })
     }
-    screenRec.onstart = () => {
-      this.startTime = performance.now()
-      onStarted()
-    }
-    // Start the mic first so it is never later than the screen.
-    for (const { rec } of [...this.recorders].reverse()) rec.start(2000)
+  }
+
+  start(onStarted?: () => void): void {
+    this.onStarted = onStarted
+    this.rec.onstart = () => onStarted?.()
+    this.rec.start(2000)
+    if (this.paused) this.rec.pause()
   }
 
   pause(): void {
-    if (this.pausedAt) return
-    this.pausedAt = performance.now()
-    for (const { rec } of this.recorders) if (rec.state === 'recording') rec.pause()
+    this.paused = true
+    if (this.rec.state === 'recording') this.rec.pause()
   }
 
+  resume(): void {
+    this.paused = false
+    if (this.rec.state === 'paused') this.rec.resume()
+  }
+
+  /** Stops and waits until every chunk is on disk. */
+  async stop(): Promise<void> {
+    const rec = this.rec
+    await new Promise<void>((resolve) => {
+      if (rec.state === 'inactive') return resolve()
+      rec.addEventListener('stop', () => resolve(), { once: true })
+      rec.stop()
+    })
+    // ondataavailable for the final chunk fires before 'stop'; let the queued writes finish.
+    await this.writes
+    this.release()
+    if (this.writeError) throw this.writeError
+    if (this.bytes === 0) console.warn(`[recast] ${this.track}: recorded no data`)
+  }
+
+  release(): void {
+    this.stream.getTracks().forEach((t) => t.stop())
+  }
+}
+
+export function screenRecorder(stream: MediaStream, fps: number): TrackRecorder {
+  const s = stream.getVideoTracks()[0]?.getSettings() ?? {}
+  return new TrackRecorder('screen', stream, VIDEO_MIME_CANDIDATES, {
+    video: recordingBitrate(s.width ?? 1920, s.height ?? 1080, fps)
+  })
+}
+
+export function micRecorder(stream: MediaStream): TrackRecorder {
+  return new TrackRecorder('mic', stream, ['audio/webm;codecs=opus', 'audio/webm'], { audio: 160_000 })
+}
+
+/** Camera: VP8 first — H.264 recording of a webcam can silently produce empty files on some Macs. */
+export function cameraRecorder(stream: MediaStream): TrackRecorder {
+  return new TrackRecorder('camera', stream, ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm'], {
+    video: 6_000_000
+  })
+}
+
+/** Wall-clock duration with pauses removed (used when the screen is recorded in the renderer). */
+export class PausableClock {
+  private start = 0
+  private pausedAt = 0
+  private pausedTotal = 0
+  begin(): void {
+    this.start = performance.now()
+  }
+  pause(): void {
+    if (!this.pausedAt) this.pausedAt = performance.now()
+  }
   resume(): void {
     if (!this.pausedAt) return
     this.pausedTotal += performance.now() - this.pausedAt
     this.pausedAt = 0
-    for (const { rec } of this.recorders) if (rec.state === 'paused') rec.resume()
   }
-
-  /** Recorded duration in seconds, pauses excluded. */
   elapsed(): number {
+    if (!this.start) return 0
     const ref = this.pausedAt || performance.now()
-    return Math.max(0, (ref - this.startTime - this.pausedTotal) / 1000)
-  }
-
-  /** Stops both recorders and waits until every chunk is on disk. Returns the duration. */
-  async stop(): Promise<number> {
-    const duration = this.elapsed()
-    await Promise.all(
-      this.recorders.map(
-        ({ rec }) =>
-          new Promise<void>((resolve) => {
-            if (rec.state === 'inactive') return resolve()
-            rec.addEventListener('stop', () => resolve(), { once: true })
-            rec.stop()
-          })
-      )
-    )
-    // ondataavailable for the final chunk fires before 'stop'; let the queued writes finish.
-    await Promise.all([this.writes.screen, this.writes.mic])
-    this.release()
-    if (this.writeError) throw this.writeError
-    return duration
-  }
-
-  release(): void {
-    for (const { stream } of this.recorders) stream.getTracks().forEach((t) => t.stop())
-    this.screen.getTracks().forEach((t) => t.stop())
-    this.mic?.getTracks().forEach((t) => t.stop())
+    return Math.max(0, (ref - this.start - this.pausedTotal) / 1000)
   }
 }

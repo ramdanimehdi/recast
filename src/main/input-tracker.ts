@@ -55,6 +55,7 @@ export class InputTracker {
 
   /** Seconds since recording start, excluding paused time. */
   now(): number {
+    if (!this.running && this.t0 === 0) return 0
     const ref = this.pausedAt ?? performance.now()
     return Math.max(0, (ref - this.t0 - this.pausedTotal) / 1000)
   }

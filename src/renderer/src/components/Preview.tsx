@@ -1,6 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { CAMERA_SHAPES } from '@shared/camera'
 import { buildFocusTrack, viewportAt } from '@/engine/camera'
 import { computeLayout, drawComposite, frameAspectFor, outputSize } from '@/engine/compositor'
+import {
+  activeKeyframeIndex,
+  CameraScratch,
+  cameraRect,
+  cameraStateAt,
+  drawCameraLayer,
+  needsMask
+} from '@/engine/cameraLayer'
+import { loadSegmenter, PersonMask } from '@/engine/segmenter'
 import { useEditor } from '@/lib/editorStore'
 import { mediaUrl } from '@/lib/media'
 
@@ -19,7 +29,16 @@ export function Preview(): React.JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const audioRef = useRef<HTMLAudioElement>(null)
+  const camRef = useRef<HTMLVideoElement>(null)
+  const maskRef = useRef<PersonMask | null>(null)
+  const lastMaskFrame = useRef<{ t: number; mask: OffscreenCanvas | null }>({ t: -1, mask: null })
+  const scratch = useMemo(() => new CameraScratch(), [])
+  const [bgImage, setBgImage] = useState<HTMLImageElement | null>(null)
+  const [segReady, setSegReady] = useState(false)
   const [box, setBox] = useState({ w: 0, h: 0 })
+  const cam = project.camera ?? null
+  const micOffset = project.media.micOffset ?? 0
+  const camOffset = cam?.offset ?? 0
 
   const srcW = project.videoSize.width
   const srcH = project.videoSize.height
@@ -70,7 +89,67 @@ export function Preview(): React.JSX.Element {
       clicks: m.clicks,
       t
     })
+    const c = p.camera
+    const cv = camRef.current
+    if (c && c.enabled && cv && cv.readyState >= 2 && cv.videoWidth) {
+      const st = cameraStateAt(c.keyframes, t)
+      let mask: OffscreenCanvas | null = null
+      if (needsMask(c, st) && maskRef.current) {
+        // segment only when the camera shows a new frame
+        if (lastMaskFrame.current.t !== cv.currentTime || !lastMaskFrame.current.mask) {
+          mask = maskRef.current.update(cv, cv.videoWidth, cv.videoHeight, c.sensitivity, c.softness, true)
+          lastMaskFrame.current = { t: cv.currentTime, mask }
+        } else mask = lastMaskFrame.current.mask
+      }
+      drawCameraLayer(
+        ctx,
+        canvas.width,
+        canvas.height,
+        p.style,
+        c,
+        st,
+        { source: cv, width: cv.videoWidth, height: cv.videoHeight },
+        mask,
+        bgImageRef.current,
+        scratch
+      )
+    }
   }
+
+  const bgImageRef = useRef<HTMLImageElement | null>(null)
+  bgImageRef.current = bgImage
+
+  // load the segmenter when the camera needs background isolation
+  const wantsMask = !!cam && cam.enabled && (cam.background !== 'original' || cam.keyframes.some((k) => k.shape === 'cutout'))
+  useEffect(() => {
+    if (!wantsMask || maskRef.current) return
+    let cancelled = false
+    loadSegmenter()
+      .then((seg) => {
+        if (cancelled) return
+        maskRef.current = new PersonMask(seg)
+        lastMaskFrame.current = { t: -1, mask: null }
+        setSegReady(true)
+      })
+      .catch((err) => console.error('[recast] segmentation failed to load', err))
+    return () => {
+      cancelled = true
+    }
+  }, [wantsMask])
+
+  // background image for the camera
+  useEffect(() => {
+    if (!cam?.imageFile) return setBgImage(null)
+    const img = new Image()
+    img.onload = () => setBgImage(img)
+    img.src = mediaUrl(project.id, cam.imageFile)
+  }, [cam?.imageFile, project.id])
+
+  useEffect(() => {
+    lastMaskFrame.current = { t: -1, mask: null }
+    if (!playing) draw()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [segReady, bgImage, cam?.sensitivity, cam?.softness])
 
   // canvas backing size = displayed size × device pixel ratio
   useEffect(() => {
@@ -95,7 +174,11 @@ export function Preview(): React.JSX.Element {
     const a = audioRef.current
     const t = useEditor.getState().time
     if (v && Math.abs(v.currentTime - t) > 0.001) v.currentTime = t
-    if (a && a.readyState > 0) a.currentTime = t
+    if (a && a.readyState > 0) a.currentTime = Math.max(0, t - micOffset)
+    const cv = camRef.current
+    if (cv && cv.readyState > 0) cv.currentTime = Math.max(0, t - camOffset)
+    maskRef.current?.reset()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seekNonce])
 
   // play / pause
@@ -105,13 +188,18 @@ export function Preview(): React.JSX.Element {
     if (!v) return
     if (playing) {
       if (v.ended || v.currentTime >= project.duration - 0.05) v.currentTime = 0
-      if (a) a.currentTime = v.currentTime
+      if (a) a.currentTime = Math.max(0, v.currentTime - micOffset)
+      const cv = camRef.current
+      if (cv) cv.currentTime = Math.max(0, v.currentTime - camOffset)
       void v.play()
       void a?.play().catch(() => undefined)
+      void cv?.play().catch(() => undefined)
     } else {
       v.pause()
       a?.pause()
+      camRef.current?.pause()
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing, project.duration])
 
   // render loop while playing
@@ -124,7 +212,11 @@ export function Preview(): React.JSX.Element {
       if (v) {
         draw()
         useEditor.getState().setTimeFromPlayback(v.currentTime)
-        if (a && !a.paused && Math.abs(a.currentTime - v.currentTime) > 0.12) a.currentTime = v.currentTime
+        const at = Math.max(0, v.currentTime - micOffset)
+        if (a && !a.paused && Math.abs(a.currentTime - at) > 0.12) a.currentTime = at
+        const cv = camRef.current
+        const ct = Math.max(0, v.currentTime - camOffset)
+        if (cv && Math.abs(cv.currentTime - ct) > 0.15) cv.currentTime = ct
       }
       raf = requestAnimationFrame(tick)
     }
@@ -200,6 +292,91 @@ export function Preview(): React.JSX.Element {
         onEnded={() => useEditor.getState().setPlaying(false)}
       />
       {project.media.mic && <audio ref={audioRef} src={mediaUrl(project.id, project.media.mic)} preload="auto" />}
+      {cam && (
+        <video
+          ref={camRef}
+          src={mediaUrl(project.id, cam.file)}
+          preload="auto"
+          muted
+          playsInline
+          className="hidden"
+          onLoadedData={draw}
+          onSeeked={() => !useEditor.getState().playing && draw()}
+        />
+      )}
+      {cam?.enabled && !playing && !pickCenter && box.w > 0 && <CameraHandle box={box} />}
+    </div>
+  )
+}
+
+/**
+ * Drag the camera on the preview to move it, drag its corner to resize. Edits the camera
+ * position that is in effect at the playhead (each move recorded during the take is kept).
+ */
+function CameraHandle({ box }: { box: { w: number; h: number } }): React.JSX.Element | null {
+  const project = useEditor((s) => s.project)!
+  const time = useEditor((s) => s.time)
+  const drag = useRef<{ kind: 'move' | 'size'; x0: number; y0: number; kx: number; ky: number; size: number; idx: number } | null>(null)
+  const cam = project.camera
+  if (!cam) return null
+  const st = cameraStateAt(cam.keyframes, time)
+  const r = cameraRect(st, box.w, box.h)
+  const minSide = Math.min(box.w, box.h)
+
+  const begin = (e: React.PointerEvent, kind: 'move' | 'size'): void => {
+    e.stopPropagation()
+    e.currentTarget.setPointerCapture(e.pointerId)
+    const idx = activeKeyframeIndex(cam.keyframes, time)
+    const k = cam.keyframes[idx]
+    useEditor.getState().update(() => undefined) // one undo step per drag
+    drag.current = { kind, x0: e.clientX, y0: e.clientY, kx: k.x, ky: k.y, size: k.size, idx }
+  }
+  const move = (e: React.PointerEvent): void => {
+    const d = drag.current
+    if (!d) return
+    const dx = e.clientX - d.x0
+    const dy = e.clientY - d.y0
+    useEditor.getState().update(
+      (p) => {
+        const k = p.camera?.keyframes[d.idx]
+        if (!k) return
+        if (d.kind === 'move') {
+          k.x = Math.round(Math.min(1, Math.max(0, d.kx + dx / box.w)) * 1000) / 1000
+          k.y = Math.round(Math.min(1, Math.max(0, d.ky + dy / box.h)) * 1000) / 1000
+        } else {
+          k.size = Math.round(Math.min(1, Math.max(0.08, d.size + (dy * 2) / minSide)) * 1000) / 1000
+        }
+      },
+      { history: false }
+    )
+  }
+  const end = (): void => {
+    drag.current = null
+  }
+  const radius = st.shape === 'circle' ? '50%' : `${CAMERA_SHAPES[st.shape].radius * 100}%`
+
+  return (
+    <div
+      className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
+      style={{ width: box.w, height: box.h }}
+    >
+      <div
+        className="group pointer-events-auto absolute cursor-move"
+        style={{ left: r.x, top: r.y, width: r.w, height: r.h, borderRadius: radius }}
+        onPointerDown={(e) => begin(e, 'move')}
+        onPointerMove={move}
+        onPointerUp={end}
+        title="اسحب لتحريك الكاميرا"
+      >
+        <div className="absolute inset-0 rounded-[inherit] ring-2 ring-ember-500/0 transition group-hover:ring-ember-500/90" />
+        <div
+          className="absolute -bottom-1.5 -right-1.5 size-4 cursor-nwse-resize rounded-full border-2 border-white bg-ember-500 opacity-0 shadow transition group-hover:opacity-100"
+          onPointerDown={(e) => begin(e, 'size')}
+          onPointerMove={move}
+          onPointerUp={end}
+          title="اسحب لتغيير الحجم"
+        />
+      </div>
     </div>
   )
 }

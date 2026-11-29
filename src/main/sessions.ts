@@ -2,8 +2,11 @@ import { existsSync } from 'node:fs'
 import { mkdir, open, readdir, readFile, rm, writeFile, type FileHandle } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import { app } from 'electron'
+import { defaultKeyframe } from '@shared/camera'
 import { getStyle } from '@shared/styles'
 import type {
+  CameraKeyframe,
+  CameraSettings,
   DisplayInfo,
   MouseTrack,
   Project,
@@ -20,7 +23,10 @@ import { remux } from './remux'
  *   session.json      status + capture options
  *   screen.raw.webm   screen video as it is being recorded (appended every 2 s)
  *   mic.raw.webm      microphone audio, separate track (appended every 2 s)
+ *   camera.raw.webm   camera video, separate track (appended every 2 s)
+ *   camera-layout.json  where the camera bubble was over time (autosaved)
  *   mouse.ndjson      mouse/keyboard events (appended every 2 s)
+ *   (on macOS the screen is written by the native helper as screen.raw.mov, fragmented every 2 s)
  *   ── after finishing ──
  *   screen.mp4        indexed copy of the screen video (no re-encode)
  *   mic.webm          indexed copy of the microphone
@@ -28,7 +34,7 @@ import { remux } from './remux'
  *   project.json      editor state (zooms, style, aspect, export settings)
  */
 
-export type TrackName = 'screen' | 'mic'
+export type TrackName = 'screen' | 'mic' | 'camera'
 
 interface SessionMeta {
   id: string
@@ -39,6 +45,8 @@ interface SessionMeta {
   display: DisplayInfo
   duration?: number
   error?: string
+  /** Seconds each track started after the screen. */
+  offsets?: { mic: number; camera: number }
 }
 
 export function recordingsRoot(): string {
@@ -107,6 +115,11 @@ export class ActiveSession {
     return writer.queue
   }
 
+  async update(patch: Partial<SessionMeta>): Promise<void> {
+    Object.assign(this.meta, patch)
+    await writeMeta(this.meta)
+  }
+
   async closeWriters(): Promise<void> {
     for (const w of this.writers.values()) {
       await w.queue.catch(() => undefined)
@@ -134,8 +147,8 @@ export async function finalizeSession(
 
   try {
     onProgress?.('تجهيز فيديو الشاشة…')
-    const rawScreen = join(dir, 'screen.raw.webm')
-    if (!existsSync(rawScreen)) throw new Error('لا يوجد فيديو شاشة في هذا التسجيل')
+    const rawScreen = ['screen.raw.mov', 'screen.raw.webm'].map((f) => join(dir, f)).find((f) => existsSync(f))
+    if (!rawScreen) throw new Error('لا يوجد فيديو شاشة في هذا التسجيل')
     const screen = await remux(rawScreen, join(dir, 'screen'))
     if (!screen.width || !screen.height) throw new Error('فيديو الشاشة لا يحتوي على صورة')
 
@@ -148,6 +161,18 @@ export async function finalizeSession(
         micFile = mic.file
       } catch (err) {
         console.warn('[recast] mic remux failed, continuing without audio', err)
+      }
+    }
+
+    let cameraFile: string | null = null
+    const rawCamera = join(dir, 'camera.raw.webm')
+    if (existsSync(rawCamera)) {
+      onProgress?.('تجهيز الكاميرا…')
+      try {
+        const cam = await remux(rawCamera, join(dir, 'camera'))
+        if (cam.width) cameraFile = cam.file
+      } catch (err) {
+        console.warn('[recast] camera remux failed, continuing without camera', err)
       }
     }
 
@@ -168,8 +193,10 @@ export async function finalizeSession(
       duration: screen.duration,
       media: {
         screen: screen.file.slice(dir.length + 1),
-        mic: micFile ? micFile.slice(dir.length + 1) : null
+        mic: micFile ? micFile.slice(dir.length + 1) : null,
+        micOffset: meta.offsets?.mic ?? 0
       },
+      camera: cameraFile ? await cameraSettings(dir, cameraFile.slice(dir.length + 1), meta) : null,
       videoSize: { width: screen.width, height: screen.height },
       aspect: '16:9',
       style,
@@ -182,6 +209,7 @@ export async function finalizeSession(
     // Raw files are only an intermediate safety net; the indexed copies replace them.
     await rm(rawScreen, { force: true })
     if (micFile) await rm(rawMic, { force: true })
+    if (cameraFile) await rm(rawCamera, { force: true })
 
     meta.status = 'ready'
     meta.duration = screen.duration
@@ -236,4 +264,28 @@ export async function saveProject(project: Project): Promise<void> {
   await writeFile(tmp, JSON.stringify(project, null, 2))
   const { rename } = await import('node:fs/promises')
   await rename(tmp, join(dir, 'project.json'))
+}
+
+async function cameraSettings(dir: string, file: string, meta: SessionMeta): Promise<CameraSettings> {
+  let keyframes: CameraKeyframe[] = []
+  try {
+    keyframes = JSON.parse(await readFile(join(dir, 'camera-layout.json'), 'utf8')) as CameraKeyframe[]
+  } catch {
+    // no bubble layout (e.g. recovered or self-test): use the default corner
+  }
+  if (keyframes.length === 0) keyframes = [defaultKeyframe(meta.options.cameraShape ?? 'circle')]
+  keyframes.sort((a, b) => a.t - b.t)
+  keyframes[0] = { ...keyframes[0], t: 0 }
+  return {
+    file,
+    offset: meta.offsets?.camera ?? 0,
+    enabled: true,
+    mirror: true,
+    background: meta.options.cameraBackground ?? 'original',
+    presetId: meta.options.cameraPreset ?? 'studio',
+    imageFile: null,
+    sensitivity: 0.5,
+    softness: 0.35,
+    keyframes
+  }
 }

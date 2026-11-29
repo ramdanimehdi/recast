@@ -1,5 +1,13 @@
 import type { RecordingOptions } from '@shared/types'
-import { getMicStream, getScreenStream, Recorder } from './recorder'
+import {
+  cameraRecorder,
+  getMicStream,
+  getScreenStream,
+  micRecorder,
+  PausableClock,
+  screenRecorder,
+  type TrackRecorder
+} from './recorder'
 
 type Listener = (state: FlowState) => void
 export type FlowState = { busy: boolean; error: string | null; finishedSessionId: string | null }
@@ -24,7 +32,7 @@ export function clearFlowError(): void {
 
 export interface FlowHooks {
   /** Replace the real capture (used by the self-test). */
-  streams?: () => Promise<{ screen: MediaStream; mic: MediaStream | null }>
+  streams?: () => Promise<{ screen: MediaStream; mic: MediaStream | null; camera?: MediaStream | null }>
   onStarted?: () => void
   navigate?: boolean
 }
@@ -32,52 +40,88 @@ export interface FlowHooks {
 /**
  * Full recording round-trip, driven from the main window (which stays alive but hidden):
  * begin → (countdown in the control bar) → go → chunks every 2 s → stop → finalize → editor.
+ *
+ * On macOS the screen is recorded by the native helper in the main process; this window then
+ * only records the microphone. The camera is recorded by the floating camera bubble window.
  */
 export async function startRecording(opts: RecordingOptions, hooks: FlowHooks = {}): Promise<void> {
   if (state.busy) return
   set({ busy: true, error: null, finishedSessionId: null })
   const api = window.recast.rec
-  let recorder: Recorder | null = null
+  const recorders: TrackRecorder[] = []
+  const streams: MediaStream[] = []
   let off: (() => void) | null = null
+  const releaseAll = (): void => streams.forEach((s) => s.getTracks().forEach((t) => t.stop()))
 
   try {
-    const { display } = await api.begin(opts)
-    let screen: MediaStream
+    const { display, nativeScreen } = await api.begin(opts)
+    let screen: MediaStream | null = null
     let mic: MediaStream | null = null
+    let camera: MediaStream | null = null
     try {
       if (hooks.streams) {
-        ;({ screen, mic } = await hooks.streams())
+        const s = await hooks.streams()
+        screen = s.screen
+        mic = s.mic
+        camera = s.camera ?? null
       } else {
-        screen = await getScreenStream(display, opts.fps)
         if (opts.micDeviceId) mic = await getMicStream(opts.micDeviceId)
+        if (!nativeScreen) screen = await getScreenStream(display, opts.fps)
       }
     } catch (err) {
       await api.cancel(String(err))
       throw new Error(describeCaptureError(err))
     }
-    recorder = new Recorder(screen, mic, opts.fps)
-    const rec = recorder
-    console.info('[recast] capture settings', rec.screenSettings, rec.videoMime)
-    // If the captured screen disappears (display unplugged…), finish cleanly.
-    screen.getVideoTracks()[0]?.addEventListener('ended', () => void api.stop())
+    for (const s of [screen, mic, camera]) if (s) streams.push(s)
+    const clock = new PausableClock()
 
     await new Promise<void>((resolve, reject) => {
-      off = api.onCommand(async (cmd) => {
+      off = api.onCommand(async (cmd, payload) => {
         try {
-          if (cmd === 'go')
-            rec.start(() => {
-              void api.started()
+          if (cmd === 'go') {
+            // The native helper failed to start: capture the screen here instead.
+            if (payload?.screen === 'renderer' && !screen) {
+              screen = await getScreenStream(display, opts.fps)
+              streams.push(screen)
+            }
+            if (screen) {
+              const r = screenRecorder(screen, opts.fps)
+              recorders.push(r)
+              console.info('[recast] capture settings', screen.getVideoTracks()[0]?.getSettings())
+              screen.getVideoTracks()[0]?.addEventListener('ended', () => void api.stop())
+              r.start(() => {
+                clock.begin()
+                void api.started()
+                hooks.onStarted?.()
+              })
+            } else {
+              clock.begin()
               hooks.onStarted?.()
-            })
-          else if (cmd === 'pause') rec.pause()
-          else if (cmd === 'resume') rec.resume()
-          else if (cmd === 'cancel') {
-            rec.release()
+            }
+            if (mic) {
+              const r = micRecorder(mic)
+              recorders.push(r)
+              r.start(() => void api.trackStarted('mic'))
+            }
+            if (camera) {
+              const r = cameraRecorder(camera)
+              recorders.push(r)
+              r.start(() => void api.trackStarted('camera'))
+            }
+          } else if (cmd === 'pause') {
+            clock.pause()
+            recorders.forEach((r) => r.pause())
+          } else if (cmd === 'resume') {
+            clock.resume()
+            recorders.forEach((r) => r.resume())
+          } else if (cmd === 'cancel') {
+            releaseAll()
             await api.cancel()
             resolve()
           } else if (cmd === 'stop') {
-            const duration = await rec.stop()
-            const project = await api.finished(duration)
+            await Promise.all(recorders.map((r) => r.stop()))
+            if (camera) await api.cameraFinished()
+            const project = await api.finished(clock.elapsed())
             set({ finishedSessionId: project.id })
             if (hooks.navigate !== false) window.location.hash = `/editor/${encodeURIComponent(project.id)}`
             resolve()
@@ -88,7 +132,7 @@ export async function startRecording(opts: RecordingOptions, hooks: FlowHooks = 
       })
     })
   } catch (err) {
-    recorder?.release()
+    releaseAll()
     set({ error: err instanceof Error ? err.message : String(err) })
   } finally {
     ;(off as (() => void) | null)?.()
@@ -98,8 +142,8 @@ export async function startRecording(opts: RecordingOptions, hooks: FlowHooks = 
 
 function describeCaptureError(err: unknown): string {
   const name = err instanceof DOMException ? err.name : ''
-  if (name === 'NotAllowedError') return 'لم يُسمح بتسجيل الشاشة أو الميكروفون. راجع الأذونات ثم أعد المحاولة.'
-  if (name === 'NotFoundError') return 'لم يتم العثور على الجهاز المختار (الشاشة أو الميكروفون).'
+  if (name === 'NotAllowedError') return 'لم يُسمح بتسجيل الشاشة أو الميكروفون أو الكاميرا. راجع الأذونات ثم أعد المحاولة.'
+  if (name === 'NotFoundError') return 'لم يتم العثور على الجهاز المختار (الشاشة أو الميكروفون أو الكاميرا).'
   if (name === 'NotReadableError') return 'الجهاز مستخدم من برنامج آخر حالياً.'
   return `تعذر بدء الالتقاط: ${String(err)}`
 }

@@ -74,6 +74,30 @@ function syntheticScreen(): { stream: MediaStream; stop: () => void } {
   return { stream, stop: () => clearInterval(timer) }
 }
 
+/** A fake webcam: a figure on a plain wall. */
+function syntheticCamera(): { stream: MediaStream; stop: () => void } {
+  const c = document.createElement('canvas')
+  c.width = 1280
+  c.height = 720
+  const ctx = c.getContext('2d')!
+  const draw = (): void => {
+    const t = performance.now() / 1000
+    ctx.fillStyle = '#6b8fa3'
+    ctx.fillRect(0, 0, 1280, 720)
+    ctx.fillStyle = '#c98f6b'
+    ctx.beginPath()
+    ctx.arc(640 + Math.sin(t) * 40, 280, 110, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.fillStyle = '#2b2b3a'
+    ctx.beginPath()
+    ctx.ellipse(640 + Math.sin(t) * 40, 720, 260, 300, 0, Math.PI, 0)
+    ctx.fill()
+  }
+  draw()
+  const timer = setInterval(draw, 1000 / 30)
+  return { stream: c.captureStream(30), stop: () => clearInterval(timer) }
+}
+
 function syntheticMic(): { stream: MediaStream; stop: () => void } {
   const ac = new AudioContext({ sampleRate: 48000 })
   const osc = ac.createOscillator()
@@ -96,6 +120,7 @@ async function run(say: (s: string) => void): Promise<boolean> {
   const displays = await window.recast.displays()
   const scr = syntheticScreen()
   const mic = syntheticMic()
+  const cam = syntheticCamera()
   let sessionId: string | null = null
   const off = subscribeFlow((s) => {
     if (s.finishedSessionId) sessionId = s.finishedSessionId
@@ -104,9 +129,19 @@ async function run(say: (s: string) => void): Promise<boolean> {
 
   let startedAt = 0
   const flow = startRecording(
-    { sourceId: 'synthetic', displayId: displays[0].id, micDeviceId: 'synthetic', fps: 60, styleId: 'expert-journey' },
     {
-      streams: async () => ({ screen: scr.stream, mic: mic.stream }),
+      sourceId: 'synthetic',
+      displayId: displays[0].id,
+      micDeviceId: 'synthetic',
+      cameraDeviceId: 'synthetic',
+      cameraShape: 'circle',
+      cameraBackground: 'preset',
+      cameraPreset: 'tech',
+      fps: 60,
+      styleId: 'expert-journey'
+    },
+    {
+      streams: async () => ({ screen: scr.stream, mic: mic.stream, camera: cam.stream }),
       onStarted: () => (startedAt = performance.now()),
       navigate: false
     }
@@ -134,6 +169,7 @@ async function run(say: (s: string) => void): Promise<boolean> {
   off()
   scr.stop()
   mic.stop()
+  cam.stop()
 
   lastSession = sessionId
   check(!!sessionId, `session finalized (${sessionId})`)
@@ -148,13 +184,47 @@ async function run(say: (s: string) => void): Promise<boolean> {
   check(mouse.clicks.length === 3, `3 clicks in mouse.json (got ${mouse.clicks.length})`)
   check(mouse.moves.length > 0, `cursor samples recorded (${mouse.moves.length})`)
   check(mouse.keys.filter((k) => k.kind === 'type').length === 6, 'typing events recorded without key content')
+  check(!!project.camera && project.camera.file.length > 0, `camera recorded as separate file (${project.camera?.file})`)
+  check((project.camera?.keyframes.length ?? 0) >= 1, 'camera layout keyframes present')
+  check(Math.abs(project.camera?.offset ?? 9) < 0.5, `camera offset small (${project.camera?.offset.toFixed(3)}s)`)
+  check(project.camera?.background === 'preset' && project.camera?.presetId === 'tech', 'background chosen before recording is kept')
+
+  // background isolation engine loads and runs on a frame
+  try {
+    const { loadSegmenter, PersonMask } = await import('@/engine/segmenter')
+    const seg = await loadSegmenter()
+    const pm = new PersonMask(seg)
+    const probe = syntheticCamera()
+    const v = document.createElement('video')
+    v.muted = true
+    v.srcObject = probe.stream
+    await v.play()
+    await sleep(200)
+    const m = pm.update(v, v.videoWidth, v.videoHeight, 0.5, 0.35, false)
+    probe.stop()
+    check(m.width > 0 && m.height > 0, `segmentation mask produced (${m.width}x${m.height}, coverage ${pm.coverage().toFixed(2)})`)
+  } catch (err) {
+    check(false, `segmentation engine: ${String(err)}`)
+  }
 
   const zooms = generateAutoZooms(mouse, project.duration)
   say(`auto zooms: ${JSON.stringify(zooms.map((z) => [z.start, z.end, z.scale]))}`)
   check(zooms.length >= 2, `auto zooms generated from clicks/typing (${zooms.length})`)
 
   for (const aspect of ['16:9', '9:16'] as AspectRatio[]) {
-    const p: Project = { ...project, zooms, aspect, export: { resolution: 1080, fps: 30 } }
+    const p: Project = {
+      ...project,
+      zooms,
+      aspect,
+      export: { resolution: 1080, fps: 30 },
+      camera: project.camera
+        ? {
+            ...project.camera,
+            background: aspect === '16:9' ? 'preset' : 'blur',
+            keyframes: project.camera.keyframes.map((k) => ({ ...k, shape: aspect === '16:9' ? 'circle' : 'portrait' }))
+          }
+        : null
+    }
     const out = (await window.recast.exporter.selftestPath(sessionId)).replace('export.mp4', `export-${aspect.replace(':', 'x')}.mp4`)
     const file = out.split(/[\\/]/).pop()!
     const t = performance.now()

@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { BUILTIN_STYLES } from '@shared/styles'
-import type { CaptureSource, PermissionState, SessionSummary } from '@shared/types'
+import { CAMERA_SHAPES } from '@shared/camera'
+import { CAMERA_PRESETS } from '@shared/backgrounds'
+import type { CameraBackground } from '@shared/types'
+import type { CameraShape, CaptureSource, PermissionState, SessionSummary } from '@shared/types'
 import { formatTime } from '@/lib/media'
 import { clearFlowError, startRecording, subscribeFlow, type FlowState } from '@/lib/recordingFlow'
 import { Logo } from '@/components/Logo'
@@ -10,6 +13,10 @@ const PREFS_KEY = 'recast.home.prefs'
 interface Prefs {
   sourceId?: string
   micId?: string | null
+  cameraId?: string | null
+  cameraShape?: CameraShape
+  cameraBackground?: CameraBackground
+  cameraPreset?: string
   fps?: 30 | 60
   styleId?: string
 }
@@ -34,6 +41,7 @@ export function Home(): React.JSX.Element {
   const [sources, setSources] = useState<CaptureSource[]>([])
   const [sourceError, setSourceError] = useState<string | null>(null)
   const [mics, setMics] = useState<MediaDeviceInfo[]>([])
+  const [cams, setCams] = useState<MediaDeviceInfo[]>([])
   const [sessions, setSessions] = useState<SessionSummary[]>([])
   const [prefs, setPrefs] = useState<Prefs>(loadPrefs)
   const [flow, setFlow] = useState<FlowState>({ busy: false, error: null, finishedSessionId: null })
@@ -56,18 +64,25 @@ export function Home(): React.JSX.Element {
   const refreshMics = useCallback(async () => {
     try {
       let devices = await navigator.mediaDevices.enumerateDevices()
-      // Device names are hidden until the microphone was opened once.
-      if (devices.some((d) => d.kind === 'audioinput' && !d.label)) {
-        const p = await window.recast.permissions()
-        if (p.microphone === 'granted' || p.platform !== 'darwin') {
-          const s = await navigator.mediaDevices.getUserMedia({ audio: true })
+      // Device names are hidden until each kind of device was opened once.
+      const p = await window.recast.permissions()
+      const allowed = (k: 'microphone' | 'camera'): boolean => p.platform !== 'darwin' || p[k] === 'granted'
+      const needAudio = devices.some((d) => d.kind === 'audioinput' && !d.label) && allowed('microphone')
+      const needVideo = devices.some((d) => d.kind === 'videoinput' && !d.label) && allowed('camera')
+      if (needAudio || needVideo) {
+        try {
+          const s = await navigator.mediaDevices.getUserMedia({ audio: needAudio, video: needVideo })
           s.getTracks().forEach((t) => t.stop())
-          devices = await navigator.mediaDevices.enumerateDevices()
+        } catch {
+          // labels stay generic
         }
+        devices = await navigator.mediaDevices.enumerateDevices()
       }
       setMics(devices.filter((d) => d.kind === 'audioinput' && d.deviceId !== 'communications'))
+      setCams(devices.filter((d) => d.kind === 'videoinput'))
     } catch {
       setMics([])
+      setCams([])
     }
   }, [])
 
@@ -97,6 +112,13 @@ export function Home(): React.JSX.Element {
   const selectedSource = sources.find((s) => s.id === prefs.sourceId) ?? sources[0]
   const micId =
     prefs.micId === null ? null : (mics.find((m) => m.deviceId === prefs.micId) ?? mics[0])?.deviceId ?? null
+  const cameraId =
+    prefs.cameraId === null || prefs.cameraId === undefined
+      ? null
+      : (cams.find((c) => c.deviceId === prefs.cameraId) ?? cams[0])?.deviceId ?? null
+  const cameraShape = prefs.cameraShape ?? 'circle'
+  const cameraBackground = prefs.cameraBackground ?? 'preset'
+  const cameraPreset = prefs.cameraPreset ?? 'studio'
   const fps = prefs.fps ?? 60
   const styleId = prefs.styleId ?? BUILTIN_STYLES[0].id
 
@@ -106,10 +128,14 @@ export function Home(): React.JSX.Element {
       sourceId: selectedSource.id,
       displayId: selectedSource.displayId,
       micDeviceId: micId,
+      cameraDeviceId: cameraId,
+      cameraShape,
+      cameraBackground,
+      cameraPreset,
       fps,
       styleId
     })
-  }, [selectedSource, micId, fps, styleId])
+  }, [selectedSource, micId, cameraId, cameraShape, cameraBackground, cameraPreset, fps, styleId])
 
   const recordRef = useRef(record)
   recordRef.current = record
@@ -132,6 +158,11 @@ export function Home(): React.JSX.Element {
             kind: 'microphone' as const,
             title: 'الميكروفون',
             text: 'لتسجيل صوتك مع الشرح.'
+          },
+          perms.camera !== 'granted' && {
+            kind: 'camera' as const,
+            title: 'الكاميرا',
+            text: 'لإظهارك مع الشرح وعزل خلفيتك.'
           }
         ].filter(Boolean)
       : []
@@ -163,7 +194,8 @@ export function Home(): React.JSX.Element {
             <section className="rounded-2xl border border-gold-500/30 bg-gold-500/5 p-5">
               <h2 className="mb-1 text-base font-bold text-gold-500">قبل أول تسجيل: الأذونات المطلوبة على Mac</h2>
               <p className="mb-4 text-sm text-ink-300">
-                يطلب macOS موافقتك مرة واحدة فقط. اضغط «منح الإذن» لكل بند، وبعد تفعيل تسجيل الشاشة أعد فتح Recast.
+                يطلب macOS موافقتك مرة واحدة فقط. اضغط «منح الإذن» لكل بند، ثم اضغط «إعادة تشغيل Recast» في الأسفل حتى يطبّق النظام
+                الأذونات الجديدة.
               </p>
               <ol className="flex flex-col gap-2">
                 {missing.map(
@@ -181,7 +213,7 @@ export function Home(): React.JSX.Element {
                           className="rounded-lg bg-ink-700 px-3 py-1.5 text-sm hover:bg-ink-600"
                           onClick={async () => {
                             setPerms(await window.recast.requestPermission(m.kind))
-                            if (m.kind === 'microphone') void refreshMics()
+                            if (m.kind === 'microphone' || m.kind === 'camera') void refreshMics()
                           }}
                         >
                           منح الإذن
@@ -190,6 +222,17 @@ export function Home(): React.JSX.Element {
                     )
                 )}
               </ol>
+              <div className="mt-4 flex flex-wrap items-center gap-3">
+                <button
+                  className="rounded-lg bg-ember-500 px-4 py-2 text-sm font-bold text-white hover:bg-ember-400"
+                  onClick={() => void window.recast.relaunch()}
+                >
+                  إعادة تشغيل Recast
+                </button>
+                <span className="text-xs text-ink-400">
+                  إن كان الإذن مفعّلاً في الإعدادات ولا يزال يظهر هنا: احذف Recast من القائمة بزر (−) ثم أضفه من جديد.
+                </span>
+              </div>
             </section>
           )}
 
@@ -235,7 +278,7 @@ export function Home(): React.JSX.Element {
 
           <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
             <section className="rounded-2xl bg-ink-850 p-5">
-              <h2 className="mb-3 text-base font-bold">الصوت والإعدادات</h2>
+              <h2 className="mb-3 text-base font-bold">الصوت والكاميرا</h2>
               <label className="mb-1 block text-xs text-ink-400">الميكروفون</label>
               <select
                 className="mb-4 w-full rounded-lg bg-ink-800 px-3 py-2 text-sm outline-none ring-ember-500 focus:ring-1"
@@ -249,6 +292,76 @@ export function Home(): React.JSX.Element {
                   </option>
                 ))}
               </select>
+              <label className="mb-1 block text-xs text-ink-400">الكاميرا</label>
+              <select
+                className="mb-2 w-full rounded-lg bg-ink-800 px-3 py-2 text-sm outline-none ring-ember-500 focus:ring-1"
+                value={cameraId ?? ''}
+                onChange={(e) => update({ cameraId: e.target.value || null })}
+              >
+                <option value="">بدون كاميرا</option>
+                {cams.map((c, i) => (
+                  <option key={c.deviceId} value={c.deviceId}>
+                    {c.label || `كاميرا ${i + 1}`}
+                  </option>
+                ))}
+              </select>
+              {cameraId && (
+                <div className="mb-4">
+                  <div className="mb-1.5 grid grid-cols-4 gap-1.5">
+                    {(Object.keys(CAMERA_SHAPES) as CameraShape[]).map((sh) => (
+                      <button
+                        key={sh}
+                        onClick={() => update({ cameraShape: sh })}
+                        className={`rounded-lg py-1.5 text-xs transition ${
+                          cameraShape === sh ? 'bg-ember-500 text-white' : 'bg-ink-800 hover:bg-ink-700'
+                        }`}
+                      >
+                        {CAMERA_SHAPES[sh].label}
+                      </button>
+                    ))}
+                  </div>
+                  <label className="mb-1 mt-3 block text-xs text-ink-400">خلفيتك (عزل محلي على جهازك)</label>
+                  <div className="mb-2 grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        ['original', 'بلا عزل'],
+                        ['blur', 'تغبيش'],
+                        ['brand', 'خلفية الهوية']
+                      ] as [CameraBackground, string][]
+                    ).map(([v, label]) => (
+                      <button
+                        key={v}
+                        onClick={() => update({ cameraBackground: v })}
+                        className={`rounded-lg py-1.5 text-xs transition ${
+                          cameraBackground === v ? 'bg-ember-500 text-white' : 'bg-ink-800 hover:bg-ink-700'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="mb-2 grid grid-cols-4 gap-1.5">
+                    {CAMERA_PRESETS.map((b) => (
+                      <button
+                        key={b.id}
+                        title={b.name}
+                        onClick={() => update({ cameraBackground: 'preset', cameraPreset: b.id })}
+                        className={`overflow-hidden rounded-lg text-[11px] ring-2 transition ${
+                          cameraBackground === 'preset' && cameraPreset === b.id ? 'ring-ember-500' : 'ring-transparent hover:ring-ink-500'
+                        }`}
+                      >
+                        <span className="block h-9" style={{ background: b.css }} />
+                        <span className="block bg-ink-800 py-0.5">{b.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-xs text-ink-400">
+                    تظهر الكاميرا فوق الشاشة أثناء التسجيل: اسحبها بالفأرة، وكبّرها أو صغّرها من زاويتها أو بعجلة الفأرة. لا تُحرق
+                    في تسجيل الشاشة، وترى نفسك على الخلفية المختارة مباشرة، ويمكنك تغييرها لاحقاً في المحرر.
+                  </p>
+                </div>
+              )}
+              {!cameraId && <div className="mb-4" />}
               <label className="mb-1 block text-xs text-ink-400">سلاسة التسجيل</label>
               <div className="flex gap-2">
                 {([60, 30] as const).map((f) => (

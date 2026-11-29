@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Home } from './screens/Home'
 import { Editor } from './screens/Editor'
 import { ControlBar } from './screens/ControlBar'
+import { CameraBubble } from './screens/CameraBubble'
 import { SelfTest } from './screens/SelfTest'
 
 function useHashRoute(): string {
@@ -21,6 +22,7 @@ export function navigate(route: string): void {
 export function App(): React.JSX.Element {
   const route = useHashRoute()
   if (route === 'control') return <ControlBar />
+  if (route === 'bubble') return <CameraBubble />
   if (route === 'selftest') return <SelfTest />
   if (route.startsWith('editor/')) return <Editor key={route} sessionId={decodeURIComponent(route.slice(7))} />
   return <Home />

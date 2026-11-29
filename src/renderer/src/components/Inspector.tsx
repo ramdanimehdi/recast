@@ -1,12 +1,16 @@
 import { useState } from 'react'
 import { BACKGROUND_PRESETS, BUILTIN_STYLES } from '@shared/styles'
 import type { BrandStyle } from '@shared/types'
+import { CAMERA_SHAPES } from '@shared/camera'
+import { CAMERA_PRESETS } from '@shared/backgrounds'
+import type { CameraBackground, CameraShape } from '@shared/types'
 import { generateAutoZooms } from '@/engine/autoZoom'
+import { activeKeyframeIndex } from '@/engine/cameraLayer'
 import { useEditor } from '@/lib/editorStore'
 import { formatTime } from '@/lib/media'
 import { backgroundCss, StylePreview } from './StylePreview'
 
-type Tab = 'zoom' | 'style'
+type Tab = 'zoom' | 'camera' | 'style'
 
 export function Inspector(): React.JSX.Element {
   const [tab, setTab] = useState<Tab>('zoom')
@@ -16,6 +20,7 @@ export function Inspector(): React.JSX.Element {
         {(
           [
             ['zoom', 'التكبير'],
+            ['camera', 'الكاميرا'],
             ['style', 'التصميم']
           ] as const
         ).map(([k, label]) => (
@@ -30,7 +35,9 @@ export function Inspector(): React.JSX.Element {
           </button>
         ))}
       </div>
-      <div className="flex-1 overflow-y-auto p-4">{tab === 'zoom' ? <ZoomPanel /> : <StylePanel />}</div>
+      <div className="flex-1 overflow-y-auto p-4">
+        {tab === 'zoom' ? <ZoomPanel /> : tab === 'camera' ? <CameraPanel /> : <StylePanel />}
+      </div>
     </aside>
   )
 }
@@ -277,5 +284,171 @@ function Slider(props: {
         onChange={(e) => props.onChange(Number(e.target.value))}
       />
     </Field>
+  )
+}
+
+const BG_OPTIONS: { v: CameraBackground; label: string }[] = [
+  { v: 'original', label: 'بلا عزل' },
+  { v: 'blur', label: 'تغبيش' },
+  { v: 'brand', label: 'خلفية الهوية' },
+  { v: 'image', label: 'صورتك' }
+]
+
+function CameraPanel(): React.JSX.Element {
+  const project = useEditor((s) => s.project)!
+  const time = useEditor((s) => s.time)
+  const { update } = useEditor.getState()
+  const cam = project.camera
+
+  if (!cam) {
+    return (
+      <p className="text-sm leading-relaxed text-ink-400">
+        لم تُسجَّل كاميرا في هذا التسجيل. اختر كاميرا من شاشة البداية قبل التسجيل القادم.
+      </p>
+    )
+  }
+  const idx = activeKeyframeIndex(cam.keyframes, time)
+  const k = cam.keyframes[idx]
+  const moves = cam.keyframes.length
+  const setCam = (fn: (c: NonNullable<typeof project.camera>) => void, history = true): void =>
+    update((p) => p.camera && fn(p.camera), { history })
+
+  const uploadImage = async (file: File): Promise<void> => {
+    const name = `camera-bg-${Date.now()}.${(file.name.split('.').pop() ?? 'png').toLowerCase()}`
+    const saved = await window.recast.sessions.saveAsset(project.id, name, new Uint8Array(await file.arrayBuffer()))
+    setCam((c) => {
+      c.imageFile = saved
+      c.background = 'image'
+    })
+  }
+
+  return (
+    <div>
+      <label className="mb-5 flex items-center justify-between rounded-lg bg-ink-800 px-3 py-2.5 text-sm">
+        إظهار الكاميرا في الفيديو
+        <input type="checkbox" checked={cam.enabled} onChange={(e) => setCam((c) => void (c.enabled = e.target.checked))} />
+      </label>
+
+      <Field label="الشكل" hint={moves > 1 ? 'لكل التسجيل' : undefined}>
+        <div className="grid grid-cols-4 gap-1.5">
+          {(Object.keys(CAMERA_SHAPES) as CameraShape[]).map((sh) => (
+            <button
+              key={sh}
+              onClick={() => setCam((c) => c.keyframes.forEach((kf) => (kf.shape = sh)))}
+              className={`rounded-lg py-2 text-xs ${k.shape === sh ? 'bg-ember-500 text-white' : 'bg-ink-700 hover:bg-ink-600'}`}
+            >
+              {CAMERA_SHAPES[sh].label}
+            </button>
+          ))}
+        </div>
+      </Field>
+
+      <Field label="الحجم" hint={`${Math.round(k.size * 100)}%`}>
+        <input
+          type="range"
+          min={0.1}
+          max={0.9}
+          step={0.01}
+          value={k.size}
+          className="w-full"
+          onPointerDown={() => update(() => undefined)}
+          onChange={(e) => setCam((c) => void (c.keyframes[idx].size = Number(e.target.value)), false)}
+        />
+        <p className="mt-1 text-xs text-ink-400">اسحب الكاميرا على المعاينة لتحريكها، ومن زاويتها لتغيير حجمها.</p>
+      </Field>
+
+      {moves > 1 && (
+        <div className="mb-5 rounded-lg bg-ink-800 p-3 text-xs text-ink-300">
+          حرّكت الكاميرا <span className="num">{moves - 1}</span> مرة أثناء التسجيل، والفيديو يعيد نفس الحركات.
+          <button
+            className="mt-2 block w-full rounded-md bg-ink-700 py-1.5 text-ink-200 hover:bg-ink-600"
+            onClick={() =>
+              setCam((c) => {
+                c.keyframes = [{ ...c.keyframes[idx], t: 0 }]
+              })
+            }
+          >
+            تثبيت هذا الموضع على كل التسجيل
+          </button>
+        </div>
+      )}
+
+      <Field label="خلفية المدرب (عزل الشخص)">
+        <div className="grid grid-cols-2 gap-1.5">
+          {BG_OPTIONS.map((b) => (
+            <button
+              key={b.v}
+              onClick={() => setCam((c) => void (c.background = b.v))}
+              className={`rounded-lg py-2 text-xs ${cam.background === b.v ? 'bg-ember-500 text-white' : 'bg-ink-700 hover:bg-ink-600'}`}
+            >
+              {b.label}
+            </button>
+          ))}
+        </div>
+        <div className="mt-2 grid grid-cols-4 gap-1.5">
+          {CAMERA_PRESETS.map((b) => (
+            <button
+              key={b.id}
+              title={b.name}
+              onClick={() =>
+                setCam((c) => {
+                  c.background = 'preset'
+                  c.presetId = b.id
+                })
+              }
+              className={`overflow-hidden rounded-lg text-[10px] ring-2 ${
+                cam.background === 'preset' && cam.presetId === b.id ? 'ring-ember-500' : 'ring-transparent hover:ring-ink-500'
+              }`}
+            >
+              <span className="block h-8" style={{ background: b.css }} />
+              <span className="block bg-ink-800 py-0.5">{b.name}</span>
+            </button>
+          ))}
+        </div>
+        {cam.background === 'image' && (
+          <label className="mt-2 block cursor-pointer rounded-lg border border-dashed border-ink-500 p-3 text-center text-xs text-ink-300 hover:border-ember-500">
+            {cam.imageFile ? 'تغيير الصورة' : 'اختر صورة خلفية'}
+            <input
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => e.target.files?.[0] && void uploadImage(e.target.files[0])}
+            />
+          </label>
+        )}
+        <p className="mt-2 text-xs leading-relaxed text-ink-400">
+          العزل يتم على جهازك بالكامل. «مقصوص» يُظهرك واقفاً فوق الشاشة بلا إطار.
+        </p>
+      </Field>
+
+      {(cam.background !== 'original' || k.shape === 'cutout') && (
+        <>
+          <Slider
+            label="حساسية العزل"
+            value={cam.sensitivity}
+            min={0.2}
+            max={0.8}
+            step={0.01}
+            onBegin={() => update(() => undefined)}
+            onChange={(v) => setCam((c) => void (c.sensitivity = v), false)}
+          />
+          <Slider
+            label="نعومة الحواف"
+            value={cam.softness}
+            min={0}
+            max={1}
+            step={0.01}
+            onBegin={() => update(() => undefined)}
+            onChange={(v) => setCam((c) => void (c.softness = v), false)}
+          />
+          <p className="-mt-3 mb-5 text-xs text-ink-400">إن ظهرت حواف حول الشعر أو اليدين، خفّف الحساسية أو جرّب «تغبيش».</p>
+        </>
+      )}
+
+      <label className="flex items-center justify-between rounded-lg bg-ink-800 px-3 py-2.5 text-sm">
+        عكس الصورة (مثل المرآة)
+        <input type="checkbox" checked={cam.mirror} onChange={(e) => setCam((c) => void (c.mirror = e.target.checked))} />
+      </label>
+    </div>
   )
 }

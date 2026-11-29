@@ -19,6 +19,8 @@ import type { MouseTrack, Project } from '@shared/types'
 import { buildFocusTrack, viewportAt } from './camera'
 import { computeLayout, drawComposite, frameAspectFor, outputSize } from './compositor'
 import { mediaUrl } from '@/lib/media'
+import { CameraScratch, cameraStateAt, drawCameraLayer, needsMask } from './cameraLayer'
+import { loadSegmenter, PersonMask } from './segmenter'
 
 export interface ExportProgress {
   frame: number
@@ -152,6 +154,9 @@ export async function exportProject(
   let audioDone = !audioIter
   let audioPending: { buffer: AudioBuffer; timestamp: number } | null = null
 
+  // The mic may have started a few ms before/after the screen: shift it into place.
+  const micOffset = project.media.micOffset ?? 0
+  let audioPrimed = false
   const pumpAudio = async (until: number): Promise<void> => {
     if (!audioIter || !audioSource) return
     while (!audioDone) {
@@ -163,9 +168,50 @@ export async function exportProject(
         }
         audioPending = r.value
       }
-      if (audioPending.timestamp >= until) break
-      if (audioPending.timestamp < duration) await audioSource.add(audioPending.buffer)
+      const outT = audioPending.timestamp + micOffset
+      if (outT >= until) break
+      let buf: AudioBuffer | null = audioPending.buffer
+      if (!audioPrimed) {
+        audioPrimed = true
+        if (micOffset > 0) await audioSource.add(silence(buf, micOffset))
+      }
+      if (outT < 0) buf = sliceFrom(buf, -outT) // mic started before the screen
+      if (buf && outT < duration) await audioSource.add(buf)
       audioPending = null
+    }
+  }
+
+  // ── camera ──
+  const cam = project.camera && project.camera.enabled ? project.camera : null
+  let camInput: Input | null = null
+  let camIter: AsyncGenerator<VideoSample, void, unknown> | null = null
+  let camCur: VideoSample | null = null
+  let camNext: VideoSample | null = null
+  let personMask: PersonMask | null = null
+  let camBg: ImageBitmap | null = null
+  const scratch = new CameraScratch()
+  if (cam) {
+    camInput = new Input({ formats: ALL_FORMATS, source: new UrlSource(mediaUrl(project.id, cam.file)) })
+    const ct = await camInput.getPrimaryVideoTrack()
+    if (ct) {
+      camIter = new VideoSampleSink(ct).samples(0, Infinity)
+      camNext = (await camIter.next()).value ?? null
+    }
+    const masked = cam.background !== 'original' || cam.keyframes.some((k) => k.shape === 'cutout')
+    if (masked) {
+      try {
+        personMask = new PersonMask(await loadSegmenter())
+      } catch (err) {
+        warnings.push('تعذر تشغيل عزل الخلفية، صُدّرت الكاميرا كما هي')
+        console.error(err)
+      }
+    }
+    if (cam.background === 'image' && cam.imageFile) {
+      try {
+        camBg = await createImageBitmap(await (await fetch(mediaUrl(project.id, cam.imageFile))).blob())
+      } catch {
+        warnings.push('تعذر تحميل صورة خلفية الكاميرا')
+      }
     }
   }
 
@@ -191,6 +237,35 @@ export async function exportProject(
         clicks: mouse.clicks,
         t
       })
+      if (cam && camIter) {
+        const tc = t - cam.offset
+        while (camNext && camNext.timestamp <= tc + 1e-4) {
+          camCur?.close()
+          camCur = camNext
+          camNext = (await camIter.next()).value ?? null
+        }
+        const frame = camCur ?? camNext
+        if (frame) {
+          const st = cameraStateAt(cam.keyframes, t)
+          const srcImg = frame.toCanvasImageSource()
+          const mask =
+            personMask && needsMask(cam, st)
+              ? personMask.update(srcImg, frame.displayWidth, frame.displayHeight, cam.sensitivity, cam.softness, true)
+              : null
+          drawCameraLayer(
+            ctx,
+            W,
+            H,
+            project.style,
+            cam,
+            st,
+            { source: srcImg, width: frame.displayWidth, height: frame.displayHeight },
+            mask,
+            camBg,
+            scratch
+          )
+        }
+      }
       await videoSource.add(t, 1 / fps)
       await pumpAudio(t + 1)
 
@@ -204,18 +279,24 @@ export async function exportProject(
     await pumpAudio(Infinity)
     current?.close()
     next?.close()
+    camCur?.close()
+    camNext?.close()
+    await camIter?.return?.(undefined)
     await samples.return?.(undefined)
     await audioIter?.return?.(undefined)
     await output.finalize()
   } catch (err) {
     current?.close()
     next?.close()
+    camCur?.close()
+    camNext?.close()
     await output.cancel().catch(() => undefined)
     throw err
   } finally {
     await window.recast.exporter.close(fileId)
     input.dispose()
     micInput?.dispose()
+    camInput?.dispose()
   }
 
   return {
@@ -227,4 +308,21 @@ export async function exportProject(
     seconds: (performance.now() - startedAt) / 1000,
     warnings
   }
+}
+
+function silence(like: AudioBuffer, seconds: number): AudioBuffer {
+  return new AudioBuffer({
+    length: Math.max(1, Math.round(seconds * like.sampleRate)),
+    numberOfChannels: like.numberOfChannels,
+    sampleRate: like.sampleRate
+  })
+}
+
+/** The part of an audio buffer after `seconds`, or null if nothing is left. */
+function sliceFrom(buf: AudioBuffer, seconds: number): AudioBuffer | null {
+  const start = Math.round(seconds * buf.sampleRate)
+  if (start >= buf.length) return null
+  const out = new AudioBuffer({ length: buf.length - start, numberOfChannels: buf.numberOfChannels, sampleRate: buf.sampleRate })
+  for (let c = 0; c < buf.numberOfChannels; c++) out.copyToChannel(buf.getChannelData(c).subarray(start), c)
+  return out
 }

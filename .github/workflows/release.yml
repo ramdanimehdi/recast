@@ -32,6 +32,9 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npx electron-vite build
+      - name: Build native capture helper (macOS)
+        if: runner.os == 'macOS'
+        run: sh native/build-mac.sh
       - name: Package and upload to the release
         run: npx electron-builder ${{ matrix.target }} --publish always
         env:

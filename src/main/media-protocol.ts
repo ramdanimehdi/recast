@@ -1,5 +1,5 @@
 import { createReadStream } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { protocol } from 'electron'
@@ -21,6 +21,10 @@ const MIME: Record<string, string> = {
   mp4: 'video/mp4',
   webm: 'video/webm',
   json: 'application/json',
+  mov: 'video/quicktime',
+  js: 'text/javascript',
+  wasm: 'application/wasm',
+  tflite: 'application/octet-stream',
   png: 'image/png',
   jpg: 'image/jpeg'
 }
@@ -34,6 +38,18 @@ export function handleMediaProtocol(): void {
   protocol.handle(MEDIA_SCHEME, async (request) => {
     try {
       const url = new URL(request.url)
+      if (url.hostname === 'app') {
+        const rel = url.pathname.split('/').filter(Boolean).map(decodeURIComponent)
+        if (rel.some((p) => p === '..' || p.includes('\\'))) return new Response('not found', { status: 404 })
+        const file = join(__dirname, '../renderer', ...rel)
+        const body = await readFile(file)
+        return new Response(body, {
+          headers: {
+            'Content-Type': MIME[file.split('.').pop() ?? ''] ?? 'application/octet-stream',
+            'Access-Control-Allow-Origin': '*'
+          }
+        })
+      }
       const [sessionId, ...rest] = url.pathname.split('/').filter(Boolean).map(decodeURIComponent)
       if (url.hostname !== 'media' || !sessionId || rest.length !== 1 || rest[0].includes('..')) {
         return new Response('not found', { status: 404 })
