@@ -1,17 +1,27 @@
-# Builds the installers on real Mac and Windows machines and attaches them to a GitHub Release.
-# Trigger: push a tag like v0.1.0  (git tag v0.1.0 && git push origin v0.1.0)  or run it manually.
+# Builds the installers on real Mac and Windows machines and attaches them to one GitHub Release.
+# Trigger: push a tag like v0.2.0  (git tag v0.2.0 && git push origin v0.2.0).
+# One draft release is created first, both builds upload into it, then it is published,
+# so the two jobs can never create two releases for the same tag.
 name: Release
 
 on:
   push:
     tags: ['v*']
-  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
+  draft:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create draft release
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "Recast $GITHUB_REF_NAME" --notes "Recast $GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   build:
+    needs: draft
     strategy:
       fail-fast: false
       matrix:
@@ -35,7 +45,16 @@ jobs:
       - name: Build native capture helper (macOS)
         if: runner.os == 'macOS'
         run: sh native/build-mac.sh
-      - name: Package and upload to the release
+      - name: Package and upload to the draft release
         run: npx electron-builder ${{ matrix.target }} --publish always
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish the release
+        run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

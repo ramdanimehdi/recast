@@ -52,4 +52,4 @@ dmg:
   artifactName: Recast-mac-${arch}.${ext}
 publish:
   provider: github
-  releaseType: release
+  releaseType: draft
