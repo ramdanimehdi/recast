@@ -4,6 +4,7 @@ import { Editor } from './screens/Editor'
 import { ControlBar } from './screens/ControlBar'
 import { CameraBubble } from './screens/CameraBubble'
 import { SelfTest } from './screens/SelfTest'
+import { SegTest } from './screens/SegTest'
 
 function useHashRoute(): string {
   const [hash, setHash] = useState(() => window.location.hash.replace(/^#\/?/, ''))
@@ -24,6 +25,7 @@ export function App(): React.JSX.Element {
   if (route === 'control') return <ControlBar />
   if (route === 'bubble') return <CameraBubble />
   if (route === 'selftest') return <SelfTest />
+  if (route.startsWith('segtest/')) return <SegTest sessionId={decodeURIComponent(route.slice(8))} />
   if (route.startsWith('editor/')) return <Editor key={route} sessionId={decodeURIComponent(route.slice(7))} />
   return <Home />
 }

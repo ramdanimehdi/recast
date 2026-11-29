@@ -93,7 +93,7 @@ export function CameraBubble(): React.JSX.Element {
     void loadSegmenter()
       .then((seg) => {
         if (stop) return
-        const pm = new PersonMask(seg)
+        const pm = new PersonMask(seg, { refineWidth: 384 })
         setMaskReady(true)
         const tick = (): void => {
           const v = videoRef.current
@@ -109,12 +109,12 @@ export function CameraBubble(): React.JSX.Element {
             }
             const ctx = c.getContext('2d')!
             ctx.clearRect(0, 0, W, H)
-            const mask = pm.update(v, v.videoWidth, v.videoHeight, 0.5, 0.35, true)
+            const mask = pm.update(v, v.videoWidth, v.videoHeight, 0.5, 0.2, true)
             drawIsolatedFill(
               ctx,
               { x: 0, y: 0, w: W, h: H },
               style,
-              { background: state.background === 'original' ? 'brand' : state.background, presetId: state.presetId, mirror: state.mirror, softness: 0.35 },
+              { background: state.background === 'original' ? 'brand' : state.background, presetId: state.presetId, mirror: state.mirror, softness: 0.2 },
               { source: v, width: v.videoWidth, height: v.videoHeight },
               mask,
               scratch,

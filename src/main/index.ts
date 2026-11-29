@@ -39,6 +39,8 @@ import {
 } from './sessions'
 
 const SELFTEST = process.env.RECAST_SELFTEST === '1'
+/** Dev tool: compare isolation quality on a real session's camera clip (see screens/SegTest.tsx). */
+const SEGTEST = process.env.RECAST_SEGTEST ?? ''
 const COUNTDOWN_SECONDS = SELFTEST ? 1 : 3
 const SHORTCUT_RECORD = 'CommandOrControl+Shift+R'
 const SHORTCUT_PAUSE = 'CommandOrControl+Shift+P'
@@ -108,7 +110,7 @@ function createMainWindow(): void {
     controlWin?.destroy()
     controlWin = null
   })
-  loadRoute(mainWin, SELFTEST ? 'selftest' : 'home')
+  loadRoute(mainWin, SELFTEST ? 'selftest' : SEGTEST ? `segtest/${encodeURIComponent(SEGTEST)}` : 'home')
 }
 
 function getControlWindow(display: DisplayInfo): BrowserWindow {
@@ -484,6 +486,13 @@ function registerIpc(): void {
   ipcMain.handle('export:reveal', (_e, path: string) => shell.showItemInFolder(path))
   ipcMain.handle('export:selftest-path', (_e, id: string) => join(sessionDir(id), 'export.mp4'))
 
+  if (SEGTEST) {
+    ipcMain.handle('segtest:out', () => process.env.RECAST_SEGTEST_OUT ?? join(tmpdir(), 'recast-segtest.png'))
+    ipcMain.handle('selftest:done', (_e, result: { ok: boolean; log: string[] }) => {
+      for (const line of result.log) console.log('[segtest]', line)
+      app.exit(result.ok ? 0 : 1)
+    })
+  }
   if (SELFTEST) {
     ipcMain.handle('debug:inject', (_e, ev: { kind: 'click' | 'type'; x?: number; y?: number }) =>
       active?.tracker.inject(ev)

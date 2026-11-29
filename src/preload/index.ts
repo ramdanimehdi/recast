@@ -88,6 +88,7 @@ const api = {
     inject: (ev: { kind: 'click' | 'type'; x?: number; y?: number }): Promise<void> =>
       ipcRenderer.invoke('debug:inject', ev),
     capture: (file: string): Promise<string> => ipcRenderer.invoke('debug:capture', file),
+    segtestOut: (): Promise<string> => ipcRenderer.invoke('segtest:out'),
     selftestDone: (result: { ok: boolean; log: string[] }): Promise<void> =>
       ipcRenderer.invoke('selftest:done', result)
   }

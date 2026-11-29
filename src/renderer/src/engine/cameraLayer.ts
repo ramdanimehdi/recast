@@ -142,7 +142,7 @@ export function drawCameraLayer(
     const kx = mask.width / frame.width
     const ky = mask.height / frame.height
     p.globalCompositeOperation = 'destination-in'
-    p.filter = `blur(${Math.max(0.5, cam.softness * ph * 0.012)}px)`
+    p.filter = `blur(${Math.max(0.3, cam.softness * ph * 0.004)}px)`
     p.drawImage(mask, crop.x * kx, crop.y * ky, crop.w * kx, crop.h * ky, 0, 0, pw, ph)
     p.filter = 'none'
   }
@@ -247,7 +247,7 @@ export function drawIsolatedFill(
     const kx = mask.width / frame.width
     const ky = mask.height / frame.height
     p.globalCompositeOperation = 'destination-in'
-    p.filter = `blur(${Math.max(0.5, cam.softness * ph * 0.012)}px)`
+    p.filter = `blur(${Math.max(0.3, cam.softness * ph * 0.004)}px)`
     p.drawImage(mask, crop.x * kx, crop.y * ky, crop.w * kx, crop.h * ky, 0, 0, pw, ph)
   }
   p.restore()

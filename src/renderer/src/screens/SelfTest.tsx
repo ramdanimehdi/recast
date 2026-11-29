@@ -181,7 +181,8 @@ async function run(say: (s: string) => void): Promise<boolean> {
   check(project.videoSize.width === 1920 && project.videoSize.height === 1080, 'full resolution kept (1920×1080)')
   check(project.media.screen.endsWith('.mp4') || project.media.screen.endsWith('.webm'), `screen remuxed → ${project.media.screen}`)
   check(project.media.mic !== null, 'mic recorded as separate file')
-  check(mouse.clicks.length === 3, `3 clicks in mouse.json (got ${mouse.clicks.length})`)
+  // ≥ 3: the global hook also records any real click made on the machine during the test
+  check(mouse.clicks.length >= 3, `injected clicks in mouse.json (got ${mouse.clicks.length})`)
   check(mouse.moves.length > 0, `cursor samples recorded (${mouse.moves.length})`)
   check(mouse.keys.filter((k) => k.kind === 'type').length === 6, 'typing events recorded without key content')
   check(!!project.camera && project.camera.file.length > 0, `camera recorded as separate file (${project.camera?.file})`)

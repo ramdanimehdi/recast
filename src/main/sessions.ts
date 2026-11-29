@@ -285,7 +285,7 @@ async function cameraSettings(dir: string, file: string, meta: SessionMeta): Pro
     presetId: meta.options.cameraPreset ?? 'studio',
     imageFile: null,
     sensitivity: 0.5,
-    softness: 0.35,
+    softness: 0.2,
     keyframes
   }
 }
