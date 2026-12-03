@@ -13,6 +13,7 @@ import {
 import { loadSegmenter, PersonMask } from '@/engine/segmenter'
 import { useEditor } from '@/lib/editorStore'
 import { mediaUrl } from '@/lib/media'
+import { activeCuts, EditTimeline } from '@/engine/silence'
 
 /**
  * Live preview. Uses the exact same camera + compositor as the exporter, drawing the
@@ -68,6 +69,11 @@ export function Preview(): React.JSX.Element {
     ro.observe(el)
     return () => ro.disconnect()
   }, [out.width, out.height])
+
+  const edit = useMemo(() => new EditTimeline(activeCuts(project), project.duration), [project])
+  const editRef = useRef(edit)
+  editRef.current = edit
+  const inCut = useEditor((s) => !s.playing && edit.hasCuts && !!edit.cutAt(s.time))
 
   const stateRef = useRef({ project, mouse, focus, frameAspect })
   stateRef.current = { project, mouse, focus, frameAspect }
@@ -188,6 +194,12 @@ export function Preview(): React.JSX.Element {
     if (!v) return
     if (playing) {
       if (v.ended || v.currentTime >= project.duration - 0.05) v.currentTime = 0
+      // starting inside a removed pause: play from where the export continues
+      const cut = editRef.current.cutAt(v.currentTime)
+      if (cut) {
+        if (cut.end >= project.duration - 0.05) v.currentTime = editRef.current.kept[0].start
+        else v.currentTime = cut.end
+      }
       if (a) a.currentTime = Math.max(0, v.currentTime - micOffset)
       const cv = camRef.current
       if (cv) cv.currentTime = Math.max(0, v.currentTime - camOffset)
@@ -210,6 +222,20 @@ export function Preview(): React.JSX.Element {
       const v = videoRef.current
       const a = audioRef.current
       if (v) {
+        // jump over removed pauses, like the exported video
+        const cut = editRef.current.hasCuts ? editRef.current.cutAt(v.currentTime) : null
+        if (cut && !v.seeking) {
+          if (cut.end >= project.duration - 0.05) {
+            v.pause()
+            useEditor.getState().setPlaying(false)
+          } else {
+            v.currentTime = cut.end
+            const at = Math.max(0, cut.end - micOffset)
+            if (a) a.currentTime = at
+            const cv0 = camRef.current
+            if (cv0) cv0.currentTime = Math.max(0, cut.end - camOffset)
+          }
+        }
         draw()
         useEditor.getState().setTimeFromPlayback(v.currentTime)
         const at = Math.max(0, v.currentTime - micOffset)
@@ -275,6 +301,11 @@ export function Preview(): React.JSX.Element {
         style={{ width: box.w, height: box.h }}
         className={`rounded-lg shadow-2xl ring-1 ring-white/5 ${pickCenter ? 'cursor-crosshair ring-2 ring-ember-500' : ''}`}
       />
+      {inCut && (
+        <div className="pointer-events-none absolute top-3 rounded-full bg-red-500/90 px-4 py-1.5 text-sm font-medium text-white">
+          ✂ هذه السكتة محذوفة من الفيديو المصدَّر
+        </div>
+      )}
       {pickCenter && (
         <div className="pointer-events-none absolute top-3 rounded-full bg-ember-500 px-4 py-1.5 text-sm font-medium text-white">
           انقر على المكان الذي تريد التكبير نحوه

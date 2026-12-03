@@ -9,8 +9,11 @@ import { activeKeyframeIndex } from '@/engine/cameraLayer'
 import { useEditor } from '@/lib/editorStore'
 import { formatTime } from '@/lib/media'
 import { backgroundCss, StylePreview } from './StylePreview'
+import { silenceSettings } from '@/engine/silence'
+import { clearSilences, detectAndApplySilences, setSilenceEnabled } from '@/lib/silenceActions'
+import type { SilenceSettings } from '@shared/types'
 
-type Tab = 'zoom' | 'camera' | 'style'
+type Tab = 'zoom' | 'camera' | 'silence' | 'style'
 
 export function Inspector(): React.JSX.Element {
   const [tab, setTab] = useState<Tab>('zoom')
@@ -21,6 +24,7 @@ export function Inspector(): React.JSX.Element {
           [
             ['zoom', 'التكبير'],
             ['camera', 'الكاميرا'],
+            ['silence', 'السكتات'],
             ['style', 'التصميم']
           ] as const
         ).map(([k, label]) => (
@@ -36,7 +40,15 @@ export function Inspector(): React.JSX.Element {
         ))}
       </div>
       <div className="flex-1 overflow-y-auto p-4">
-        {tab === 'zoom' ? <ZoomPanel /> : tab === 'camera' ? <CameraPanel /> : <StylePanel />}
+        {tab === 'zoom' ? (
+          <ZoomPanel />
+        ) : tab === 'camera' ? (
+          <CameraPanel />
+        ) : tab === 'silence' ? (
+          <SilencePanel />
+        ) : (
+          <StylePanel />
+        )}
       </div>
     </aside>
   )
@@ -194,6 +206,172 @@ function ZoomPanel(): React.JSX.Element {
       </div>
       <p className="mt-6 text-xs text-ink-400">انقر على أي كتلة برتقالية في الشريط الزمني لتعديلها.</p>
     </div>
+  )
+}
+
+function SilencePanel(): React.JSX.Element {
+  const project = useEditor((s) => s.project)!
+  const levelsState = useEditor((s) => s.levelsState)
+  const levelsProgress = useEditor((s) => s.levelsProgress)
+  const { update } = useEditor.getState()
+  const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState<string | null>(null)
+  const cfg = silenceSettings(project)
+  const cuts = project.cuts ?? []
+  const removed = cuts.reduce((s, c) => s + (c.end - c.start), 0)
+
+  if (!project.media.mic) {
+    return <p className="text-sm text-ink-400">هذا التسجيل بلا ميكروفون، فلا يمكن اكتشاف السكتات.</p>
+  }
+
+  const run = async (patch?: Partial<SilenceSettings>): Promise<void> => {
+    setBusy(true)
+    setNote(null)
+    try {
+      const r = await detectAndApplySilences(patch)
+      if (!r) setNote('تعذر تحليل صوت الميكروفون.')
+      else if (r.reason === 'no-speech') setNote('لم أجد كلاماً واضحاً في الميكروفون، فلم أحذف شيئاً.')
+      else if (r.cuts.length === 0) setNote('لا توجد سكتات أطول من الحد المختار.')
+    } finally {
+      setBusy(false)
+    }
+  }
+  const set = (patch: Partial<SilenceSettings>): void =>
+    update(
+      (p) => {
+        p.silence = { ...silenceSettings(p), ...patch }
+      },
+      { history: false }
+    )
+  // after a slider is released, refresh the cuts if they are already on the timeline
+  const refresh = (): void => {
+    if (cuts.length) void run()
+  }
+
+  return (
+    <div>
+      <p className="mb-4 text-xs leading-relaxed text-ink-400">
+        يحذف التوقفات الطويلة بين كلامك من الفيديو المصدَّر، ويترك نَفَساً قصيراً حول كل جملة حتى لا يُقطع الكلام. التسجيل الأصلي لا
+        يُمس، ويمكنك إرجاع أي سكتة بالنقر عليها في الشريط الزمني.
+      </p>
+
+      <button
+        className="mb-3 w-full rounded-xl bg-red-500/85 py-2.5 text-sm font-bold text-white hover:bg-red-500 disabled:opacity-50"
+        disabled={busy || levelsState === 'error'}
+        onClick={() => void run()}
+      >
+        {busy || levelsState === 'loading'
+          ? `جارٍ تحليل الصوت… ${levelsState === 'loading' ? Math.round(levelsProgress * 100) + '%' : ''}`
+          : cuts.length
+            ? 'إعادة اكتشاف السكتات'
+            : '✂ اكتشف السكتات واحذفها'}
+      </button>
+      {note && <p className="mb-3 text-xs text-gold-500">{note}</p>}
+
+      {cuts.length > 0 && (
+        <div className="mb-5 rounded-lg bg-ink-800 p-3 text-xs text-ink-300">
+          <label className="mb-2 flex items-center gap-2 text-sm text-white">
+            <input type="checkbox" checked={cfg.enabled} onChange={(e) => setSilenceEnabled(e.target.checked)} />
+            تطبيق الحذف في المعاينة والتصدير
+          </label>
+          <div className="flex justify-between">
+            <span>سكتات محذوفة</span>
+            <span className="num">{cuts.length}</span>
+          </div>
+          <div className="flex justify-between">
+            <span>الوقت الموفَّر</span>
+            <span className="num">{formatTime(removed, true)}</span>
+          </div>
+          <div className="flex justify-between">
+            <span>المدة الجديدة</span>
+            <span className="num">{formatTime(project.duration - removed)}</span>
+          </div>
+        </div>
+      )}
+
+      <SecondsSlider
+        label="أقصر سكتة تُحذف"
+        value={cfg.minSilence}
+        min={0.3}
+        max={3}
+        step={0.1}
+        onChange={(v) => set({ minSilence: v })}
+        onCommit={refresh}
+      />
+      <SecondsSlider
+        label="الهامش المتروك حول الكلام"
+        value={cfg.padding}
+        min={0.05}
+        max={0.5}
+        step={0.01}
+        onChange={(v) => set({ padding: v })}
+        onCommit={refresh}
+      />
+      <Field label="الحساسية" hint={cfg.threshold < 0.22 ? 'محافظة' : cfg.threshold > 0.4 ? 'قوية' : 'متوازنة'}>
+        <input
+          type="range"
+          className="w-full"
+          min={0.1}
+          max={0.55}
+          step={0.01}
+          value={cfg.threshold}
+          onChange={(e) => set({ threshold: Number(e.target.value) })}
+          onPointerUp={refresh}
+          onKeyUp={refresh}
+        />
+        <div className="mt-1 flex justify-between text-[10px] text-ink-400">
+          <span>يحذف أقل</span>
+          <span>يحذف أكثر (للأصوات الهادئة)</span>
+        </div>
+      </Field>
+      <label className="mb-5 flex items-start gap-2 text-sm">
+        <input
+          type="checkbox"
+          className="mt-1"
+          checked={cfg.keepActivity}
+          onChange={(e) => {
+            set({ keepActivity: e.target.checked })
+            if (cuts.length) void run({ keepActivity: e.target.checked })
+          }}
+        />
+        <span>
+          لا تحذف أثناء النقر أو الكتابة
+          <span className="block text-xs text-ink-400">حين تشرح على الشاشة دون كلام، يبقى ذلك الجزء.</span>
+        </span>
+      </label>
+
+      {cuts.length > 0 && (
+        <button className="w-full rounded-lg px-3 py-2 text-sm text-ink-300 hover:bg-ink-800" onClick={clearSilences}>
+          إرجاع كل السكتات
+        </button>
+      )}
+    </div>
+  )
+}
+
+function SecondsSlider(props: {
+  label: string
+  value: number
+  min: number
+  max: number
+  step: number
+  onChange: (v: number) => void
+  onCommit: () => void
+}): React.JSX.Element {
+  return (
+    <Field label={props.label} hint={`${props.value.toFixed(2).replace(/0$/, '')} ث`}>
+      <input
+        type="range"
+        className="w-full"
+        min={props.min}
+        max={props.max}
+        step={props.step}
+        value={props.value}
+        onChange={(e) => props.onChange(Number(e.target.value))}
+        onPointerUp={props.onCommit}
+        onKeyUp={props.onCommit}
+      />
+    </Field>
   )
 }
 

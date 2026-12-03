@@ -12,6 +12,10 @@ interface EditorState {
   pickCenter: boolean
   past: Project[]
   future: Project[]
+  /** Mic loudness envelope (dB per 10 ms, mic time), measured once per editor session. */
+  levels: Float32Array | null
+  levelsState: 'idle' | 'loading' | 'ready' | 'none' | 'error'
+  levelsProgress: number
 
   load(project: Project, mouse: MouseTrack): void
   /** Applies a change to the project, with undo history. */
@@ -23,6 +27,7 @@ interface EditorState {
   setTimeFromPlayback(t: number): void
   setPlaying(p: boolean): void
   setPickCenter(v: boolean): void
+  setLevels(patch: Partial<Pick<EditorState, 'levels' | 'levelsState' | 'levelsProgress'>>): void
 }
 
 const HISTORY = 60
@@ -37,9 +42,24 @@ export const useEditor = create<EditorState>((set, get) => ({
   pickCenter: false,
   past: [],
   future: [],
+  levels: null,
+  levelsState: 'idle',
+  levelsProgress: 0,
 
   load: (project, mouse) =>
-    set({ project, mouse, selectedZoomId: null, time: 0, playing: false, past: [], future: [], seekNonce: 1 }),
+    set({
+      project,
+      mouse,
+      selectedZoomId: null,
+      time: 0,
+      playing: false,
+      past: [],
+      future: [],
+      seekNonce: 1,
+      levels: null,
+      levelsState: 'idle',
+      levelsProgress: 0
+    }),
 
   update: (fn, opts) => {
     const cur = get().project
@@ -73,7 +93,8 @@ export const useEditor = create<EditorState>((set, get) => ({
   },
   setTimeFromPlayback: (t) => set({ time: t }),
   setPlaying: (p) => set({ playing: p }),
-  setPickCenter: (v) => set({ pickCenter: v })
+  setPickCenter: (v) => set({ pickCenter: v }),
+  setLevels: (patch) => set(patch)
 }))
 
 /** Persists the project to disk (debounced) whenever it changes. */

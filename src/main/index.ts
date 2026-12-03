@@ -41,6 +41,8 @@ import {
 const SELFTEST = process.env.RECAST_SELFTEST === '1'
 /** Dev tool: compare isolation quality on a real session's camera clip (see screens/SegTest.tsx). */
 const SEGTEST = process.env.RECAST_SEGTEST ?? ''
+/** Dev tool: silence removal + export on a real session (see screens/SilTest.tsx). */
+const SILTEST = process.env.RECAST_SILTEST ?? ''
 const COUNTDOWN_SECONDS = SELFTEST ? 1 : 3
 const SHORTCUT_RECORD = 'CommandOrControl+Shift+R'
 const SHORTCUT_PAUSE = 'CommandOrControl+Shift+P'
@@ -110,7 +112,7 @@ function createMainWindow(): void {
     controlWin?.destroy()
     controlWin = null
   })
-  loadRoute(mainWin, SELFTEST ? 'selftest' : SEGTEST ? `segtest/${encodeURIComponent(SEGTEST)}` : 'home')
+  loadRoute(mainWin, SELFTEST ? 'selftest' : SEGTEST ? `segtest/${encodeURIComponent(SEGTEST)}` : SILTEST ? `siltest/${encodeURIComponent(SILTEST)}` : 'home')
 }
 
 function getControlWindow(display: DisplayInfo): BrowserWindow {
@@ -486,8 +488,11 @@ function registerIpc(): void {
   ipcMain.handle('export:reveal', (_e, path: string) => shell.showItemInFolder(path))
   ipcMain.handle('export:selftest-path', (_e, id: string) => join(sessionDir(id), 'export.mp4'))
 
-  if (SEGTEST) {
-    ipcMain.handle('segtest:out', () => process.env.RECAST_SEGTEST_OUT ?? join(tmpdir(), 'recast-segtest.png'))
+  if (SEGTEST || SILTEST) {
+    ipcMain.handle('siltest:cuts', () => process.env.RECAST_SILTEST_CUTS ?? '')
+    ipcMain.handle('segtest:out', () =>
+      process.env.RECAST_SEGTEST_OUT ?? join(tmpdir(), SILTEST ? 'recast-siltest.mp4' : 'recast-segtest.png')
+    )
     ipcMain.handle('selftest:done', (_e, result: { ok: boolean; log: string[] }) => {
       for (const line of result.log) console.log('[segtest]', line)
       app.exit(result.ok ? 0 : 1)

@@ -129,6 +129,27 @@ export interface CameraSettings {
   keyframes: CameraKeyframe[]
 }
 
+/** A part of the recording left out of the export (a long pause). Times in recording seconds. */
+export interface CutSegment {
+  id: string
+  start: number
+  end: number
+  source: 'silence'
+}
+
+export interface SilenceSettings {
+  /** Cuts are applied to the preview and the export only when on. */
+  enabled: boolean
+  /** 0..1: where between the noise floor and the voice level a window counts as silence. */
+  threshold: number
+  /** Pauses shorter than this (seconds) are kept. */
+  minSilence: number
+  /** Seconds of pause kept on each side of a cut so speech is never clipped. */
+  padding: number
+  /** Never cut while the coach clicks, types or scrolls (a silent demo on screen). */
+  keepActivity: boolean
+}
+
 export interface ExportSettings {
   resolution: 720 | 1080 | 2160
   fps: 30 | 60
@@ -152,6 +173,9 @@ export interface Project {
   style: BrandStyle
   zooms: ZoomSegment[]
   autoZoomGenerated: boolean
+  /** Pauses removed from the export (only applied when silence.enabled). */
+  cuts?: CutSegment[]
+  silence?: SilenceSettings
   export: ExportSettings
 }
 

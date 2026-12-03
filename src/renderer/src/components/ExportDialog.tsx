@@ -4,6 +4,8 @@ import { outputSize } from '@/engine/compositor'
 import { ExportCancelled, exportProject, targetBitrate, type ExportProgress, type ExportResult } from '@/engine/exporter'
 import { useEditor } from '@/lib/editorStore'
 import { formatTime } from '@/lib/media'
+import { activeCuts, EditTimeline } from '@/engine/silence'
+import { detectAndApplySilences, setSilenceEnabled } from '@/lib/silenceActions'
 
 type Phase = { kind: 'setup' } | { kind: 'running'; p: ExportProgress | null } | { kind: 'done'; r: ExportResult } | { kind: 'error'; msg: string }
 
@@ -12,6 +14,26 @@ export function ExportDialog({ onClose }: { onClose: () => void }): React.JSX.El
   const mouse = useEditor((s) => s.mouse)!
   const { update } = useEditor.getState()
   const [phase, setPhase] = useState<Phase>({ kind: 'setup' })
+  const [detecting, setDetecting] = useState(false)
+  const [silenceNote, setSilenceNote] = useState<string | null>(null)
+  const levelsState = useEditor((s) => s.levelsState)
+  const edit = new EditTimeline(activeCuts(project), project.duration)
+  const cuts = project.cuts ?? []
+  const silenceOn = !!project.silence?.enabled && cuts.length > 0
+  const toggleSilences = async (on: boolean): Promise<void> => {
+    setSilenceNote(null)
+    if (!on) return setSilenceEnabled(false)
+    if (cuts.length) return setSilenceEnabled(true)
+    setDetecting(true)
+    try {
+      const r = await detectAndApplySilences()
+      if (!r) setSilenceNote('تعذر تحليل صوت الميكروفون.')
+      else if (r.reason === 'no-speech') setSilenceNote('لم أجد كلاماً واضحاً في الميكروفون.')
+      else if (r.cuts.length === 0) setSilenceNote('لا توجد سكتات طويلة تستحق الحذف.')
+    } finally {
+      setDetecting(false)
+    }
+  }
   const abort = useRef<AbortController | null>(null)
 
   const settings = project.export
@@ -79,6 +101,27 @@ export function ExportDialog({ onClose }: { onClose: () => void }): React.JSX.El
                 ))}
               </div>
             </div>
+            {project.media.mic && (
+              <div className="mb-4 rounded-lg bg-ink-800 p-3">
+                <label className="flex items-center gap-2 text-sm font-medium">
+                  <input
+                    type="checkbox"
+                    checked={silenceOn}
+                    disabled={detecting || levelsState === 'error'}
+                    onChange={(e) => void toggleSilences(e.target.checked)}
+                  />
+                  حذف السكتات تلقائياً
+                  {detecting && <span className="text-xs text-ink-400">جارٍ تحليل الصوت…</span>}
+                </label>
+                {silenceOn && (
+                  <p className="mt-1 text-xs text-ink-400">
+                    <span className="num">{cuts.length}</span> سكتة · يوفّر <span className="num">{formatTime(project.duration - edit.outDuration, true)}</span>{' '}
+                    — راجعها في الشريط الزمني أو في تبويب «السكتات».
+                  </p>
+                )}
+                {silenceNote && <p className="mt-1 text-xs text-gold-500">{silenceNote}</p>}
+              </div>
+            )}
             <div className="mb-6 rounded-lg bg-ink-800 p-3 text-xs text-ink-300">
               <div className="flex justify-between">
                 <span>المقاس</span>
@@ -92,11 +135,17 @@ export function ExportDialog({ onClose }: { onClose: () => void }): React.JSX.El
               </div>
               <div className="flex justify-between">
                 <span>المدة</span>
-                <span className="num">{formatTime(project.duration)}</span>
+                <span className="num">
+                  {edit.hasCuts ? `${formatTime(edit.outDuration)} (بدل ${formatTime(project.duration)})` : formatTime(project.duration)}
+                </span>
               </div>
             </div>
             <div className="flex gap-2">
-              <button className="flex-1 rounded-xl bg-ember-500 py-3 font-bold text-white hover:bg-ember-400" onClick={() => void run()}>
+              <button
+                className="flex-1 rounded-xl bg-ember-500 py-3 font-bold text-white hover:bg-ember-400 disabled:opacity-50"
+                disabled={detecting}
+                onClick={() => void run()}
+              >
                 اختر مكان الحفظ وصدّر
               </button>
               <button className="rounded-xl px-4 text-sm text-ink-300 hover:bg-ink-700" onClick={onClose}>

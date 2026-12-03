@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { AspectRatio } from '@shared/types'
 import { generateAutoZooms } from '@/engine/autoZoom'
 import { ExportDialog } from '@/components/ExportDialog'
@@ -8,6 +8,8 @@ import { Preview } from '@/components/Preview'
 import { Timeline } from '@/components/Timeline'
 import { markSaved, useEditor } from '@/lib/editorStore'
 import { formatTime } from '@/lib/media'
+import { activeCuts, EditTimeline } from '@/engine/silence'
+import { ensureLevels } from '@/lib/silenceActions'
 
 const ASPECT_OPTIONS: { v: AspectRatio; label: string }[] = [
   { v: '16:9', label: 'يوتيوب 16:9' },
@@ -39,6 +41,8 @@ export function Editor({ sessionId }: { sessionId: string }): React.JSX.Element 
             { history: false }
           )
         }
+        // measure the mic in the background, ready for silence removal
+        void ensureLevels()
       })
       .catch((err) => setError(String(err)))
     return () => {
@@ -169,7 +173,9 @@ function TopBar({ onExport }: { onExport: () => void }): React.JSX.Element {
 function Transport(): React.JSX.Element {
   const playing = useEditor((s) => s.playing)
   const time = useEditor((s) => s.time)
-  const duration = useEditor((s) => s.project!.duration)
+  const project = useEditor((s) => s.project!)
+  const duration = project.duration
+  const edit = useMemo(() => new EditTimeline(activeCuts(project), duration), [project, duration])
   return (
     <div className="flex items-center justify-center gap-4">
       <span className="num w-20 text-left text-sm text-ink-300">{formatTime(time, true)}</span>
@@ -187,7 +193,15 @@ function Transport(): React.JSX.Element {
           <svg viewBox="0 0 24 24" className="ms-0.5 size-5 fill-ink-900"><path d="M8 5v14l11-7z" /></svg>
         )}
       </button>
-      <span className="num w-20 text-sm text-ink-400">{formatTime(duration)}</span>
+      <span className="num w-20 text-sm text-ink-400" title={edit.hasCuts ? 'المدة بعد حذف السكتات' : undefined}>
+        {edit.hasCuts ? (
+          <>
+            {formatTime(edit.outDuration)} <span className="text-[10px] text-teal-400">✂</span>
+          </>
+        ) : (
+          formatTime(duration)
+        )}
+      </span>
     </div>
   )
 }

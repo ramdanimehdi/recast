@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ZoomSegment } from '@shared/types'
 import { newZoomId } from '@/engine/autoZoom'
 import { useEditor } from '@/lib/editorStore'
 import { formatTime } from '@/lib/media'
+import { LEVEL_RATE } from '@/engine/silence'
+import { detectAndApplySilences, setSilenceEnabled } from '@/lib/silenceActions'
 
 const MIN_ZOOM_LEN = 1
 const NEW_ZOOM_LEN = 3
@@ -29,6 +31,9 @@ export function Timeline(): React.JSX.Element {
   const mouse = useEditor((s) => s.mouse)!
   const time = useEditor((s) => s.time)
   const selected = useEditor((s) => s.selectedZoomId)
+  const levels = useEditor((s) => s.levels)
+  const levelsState = useEditor((s) => s.levelsState)
+  const [detecting, setDetecting] = useState(false)
   const { seek, select, update } = useEditor.getState()
 
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -138,6 +143,35 @@ export function Timeline(): React.JSX.Element {
     select(id)
   }
 
+  const cuts = project.cuts ?? []
+  const cutsOn = !!project.silence?.enabled
+  const removedSec = cuts.reduce((sum, c) => sum + (c.end - c.start), 0)
+  const micOffset = project.media.micOffset ?? 0
+
+  // waveform path in (seconds, 0..1) coordinates
+  const wave = useMemo(() => {
+    if (!levels || levels.length === 0) return null
+    const bins = Math.min(levels.length, 3000)
+    const per = levels.length / bins
+    const top: string[] = []
+    const bottom: string[] = []
+    for (let b = 0; b < bins; b++) {
+      let m = -100
+      const i1 = Math.min(levels.length, Math.floor((b + 1) * per))
+      for (let i = Math.floor(b * per); i < i1; i++) if (levels[i] > m) m = levels[i]
+      const h = Math.max(0.02, Math.min(1, (m + 62) / 52)) * 0.46
+      const x = (micOffset + (b * per) / LEVEL_RATE).toFixed(3)
+      top.push(`${x},${(0.5 - h).toFixed(3)}`)
+      bottom.push(`${x},${(0.5 + h).toFixed(3)}`)
+    }
+    return `M${top.join('L')}L${bottom.reverse().join('L')}Z`
+  }, [levels, micOffset])
+
+  const removeCut = (id: string): void =>
+    update((p) => {
+      p.cuts = (p.cuts ?? []).filter((c) => c.id !== id)
+    })
+
   // ticks every 1/2/5/10/30/60 s depending on density
   const step = [1, 2, 5, 10, 15, 30, 60, 120].find((s) => s * pps >= 70) ?? 300
   const ticks: number[] = []
@@ -153,6 +187,31 @@ export function Timeline(): React.JSX.Element {
           >
             + تكبير عند المؤشر
           </button>
+          {project.media.mic && (
+            <button
+              className="rounded-md bg-red-500/80 px-2.5 py-1 font-medium text-white hover:bg-red-500 disabled:opacity-50"
+              disabled={detecting || levelsState === 'error'}
+              onClick={async () => {
+                setDetecting(true)
+                try {
+                  const r = await detectAndApplySilences()
+                  if (r && r.reason === 'no-speech') alert('لم أجد كلاماً واضحاً في الميكروفون، فلم أحذف شيئاً.')
+                  else if (r && r.cuts.length === 0) alert('لا توجد سكتات طويلة تستحق الحذف.')
+                } finally {
+                  setDetecting(false)
+                }
+              }}
+              title="يكتشف السكتات الطويلة ويحذفها من الفيديو المصدَّر"
+            >
+              {detecting || levelsState === 'loading' ? 'جارٍ تحليل الصوت…' : '✂ حذف السكتات'}
+            </button>
+          )}
+          {cuts.length > 0 && (
+            <label className="flex items-center gap-1.5 text-ink-300">
+              <input type="checkbox" checked={cutsOn} onChange={(e) => setSilenceEnabled(e.target.checked)} />
+              تطبيق الحذف (<span className="num">{cuts.length}</span> · <span className="num">−{formatTime(removedSec)}</span>)
+            </label>
+          )}
           <span>اسحب الكتلة لتحريكها، وحوافها لتغيير مدتها. انقر نقراً مزدوجاً على المسار لإضافة تكبير.</span>
         </div>
         <label className="flex items-center gap-2">
@@ -256,6 +315,58 @@ export function Timeline(): React.JSX.Element {
               )
             })}
           </div>
+
+          {/* mic + removed pauses */}
+          {project.media.mic && (
+            <div
+              className="relative h-10 cursor-pointer border-t border-white/5"
+              onPointerDown={(e) => {
+                drag.current = { kind: 'seek' }
+                seek(tOf(e.clientX))
+                select(null)
+              }}
+            >
+              {wave ? (
+                <svg
+                  className="pointer-events-none absolute inset-y-1 left-0"
+                  style={{ width }}
+                  height={32}
+                  viewBox={`0 0 ${duration} 1`}
+                  preserveAspectRatio="none"
+                >
+                  <path d={wave} className="fill-sky-400/50" />
+                </svg>
+              ) : (
+                <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[11px] text-ink-400" dir="rtl">
+                  {levelsState === 'loading' ? 'جارٍ تحليل الصوت…' : 'الصوت'}
+                </span>
+              )}
+              {cuts.map((c) => (
+                <div
+                  key={c.id}
+                  className={`absolute inset-y-0.5 cursor-pointer rounded-sm ${
+                    cutsOn
+                      ? 'bg-[repeating-linear-gradient(135deg,rgba(239,68,68,0.55)_0_4px,rgba(239,68,68,0.25)_4px_8px)] ring-1 ring-red-500/80 hover:ring-white'
+                      : 'border border-dashed border-red-500/60 hover:border-white/70'
+                  }`}
+                  style={{ left: xOf(c.start), width: Math.max(2, xOf(c.end) - xOf(c.start)) }}
+                  title={`سكتة ${(c.end - c.start).toFixed(1)} ث — انقر لإرجاعها`}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => removeCut(c.id)}
+                />
+              ))}
+            </div>
+          )}
+
+          {/* removed pauses dim the tracks above */}
+          {cutsOn &&
+            cuts.map((c) => (
+              <div
+                key={`dim-${c.id}`}
+                className="pointer-events-none absolute top-6 h-[85px] bg-black/45"
+                style={{ left: xOf(c.start), width: xOf(c.end) - xOf(c.start) }}
+              />
+            ))}
 
           {/* playhead */}
           <div className="pointer-events-none absolute inset-y-0 w-0" style={{ left: xOf(time) }}>

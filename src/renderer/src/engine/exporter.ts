@@ -21,6 +21,7 @@ import { computeLayout, drawComposite, frameAspectFor, outputSize } from './comp
 import { mediaUrl } from '@/lib/media'
 import { CameraScratch, cameraStateAt, drawCameraLayer, needsMask } from './cameraLayer'
 import { loadSegmenter, PersonMask } from './segmenter'
+import { activeCuts, EditTimeline } from './silence'
 
 export interface ExportProgress {
   frame: number
@@ -80,6 +81,8 @@ export async function exportProject(
   if (!videoTrack) throw new Error('لا يوجد مسار فيديو في التسجيل')
   const sink = new VideoSampleSink(videoTrack)
   const duration = project.duration
+  // removed pauses: output time → recording time
+  const edit = new EditTimeline(activeCuts(project), duration)
 
   // ── audio (separate mic file) ──
   let micInput: Input | null = null
@@ -146,38 +149,70 @@ export async function exportProject(
   const focus = buildFocusTrack(mouse, project.zooms, duration, srcW, srcH, frameAspect)
   const layout = computeLayout(W, H, project.aspect, project.style, srcW, srcH)
 
-  const totalFrames = Math.max(1, Math.round(duration * fps))
+  const totalFrames = Math.max(1, Math.round(edit.outDuration * fps))
   const samples = sink.samples(0, Infinity)
   let current: VideoSample | null = null
   let next: VideoSample | null = (await samples.next()).value ?? null
   const audioIter = audioSink ? audioSink.buffers(0, Infinity) : null
   let audioDone = !audioIter
-  let audioPending: { buffer: AudioBuffer; timestamp: number } | null = null
 
-  // The mic may have started a few ms before/after the screen: shift it into place.
+  // Audio is placed by output sample position: gaps (mic started late) become silence, overlaps
+  // (mic started early) are trimmed, and only the kept parts of the recording are written, with a
+  // few-ms fade at every cut so there is no click.
   const micOffset = project.media.micOffset ?? 0
-  let audioPrimed = false
+  const FADE = 0.008
+  let written = 0 // output samples already written
+  let ki = 0 // first kept range that may still receive audio
+  const writeAudio = async (buf: AudioBuffer, srcStart: number): Promise<void> => {
+    const sr = buf.sampleRate
+    const srcEnd = srcStart + buf.length / sr
+    while (ki < edit.kept.length && edit.kept[ki].end <= srcStart) ki++
+    for (let k = ki; k < edit.kept.length && edit.kept[k].start < srcEnd; k++) {
+      const r = edit.kept[k]
+      const a = Math.max(r.start, srcStart)
+      const b = Math.min(r.end, srcEnd)
+      if (b <= a) continue
+      const outPos = Math.round((edit.outStart[k] + (a - r.start)) * sr)
+      if (outPos > written) {
+        await audioSource!.add(silence(buf, (outPos - written) / sr))
+        written = outPos
+      }
+      let i0 = Math.round((a - srcStart) * sr) + Math.max(0, written - outPos)
+      const i1 = Math.min(buf.length, Math.round((b - srcStart) * sr))
+      if (i1 <= i0) continue
+      i0 = Math.max(0, i0)
+      const piece = new AudioBuffer({ length: i1 - i0, numberOfChannels: buf.numberOfChannels, sampleRate: sr })
+      const fadeIn = r.start > 0
+      const fadeOut = r.end < duration
+      for (let c = 0; c < buf.numberOfChannels; c++) {
+        const data = buf.getChannelData(c).slice(i0, i1)
+        if (edit.hasCuts && (fadeIn || fadeOut)) {
+          for (let i = 0; i < data.length; i++) {
+            const ts = srcStart + (i0 + i) / sr
+            let g = 1
+            if (fadeIn && ts - r.start < FADE) g = Math.min(g, (ts - r.start) / FADE)
+            if (fadeOut && r.end - ts < FADE) g = Math.min(g, (r.end - ts) / FADE)
+            if (g < 1) data[i] *= Math.max(0, g)
+          }
+        }
+        piece.copyToChannel(data, c)
+      }
+      await audioSource!.add(piece)
+      written += i1 - i0
+    }
+  }
+  /** Writes the mic audio up to recording time `until`. */
   const pumpAudio = async (until: number): Promise<void> => {
     if (!audioIter || !audioSource) return
     while (!audioDone) {
-      if (!audioPending) {
-        const r = await audioIter.next()
-        if (r.done) {
-          audioDone = true
-          break
-        }
-        audioPending = r.value
+      const r = await audioIter.next()
+      if (r.done) {
+        audioDone = true
+        break
       }
-      const outT = audioPending.timestamp + micOffset
-      if (outT >= until) break
-      let buf: AudioBuffer | null = audioPending.buffer
-      if (!audioPrimed) {
-        audioPrimed = true
-        if (micOffset > 0) await audioSource.add(silence(buf, micOffset))
-      }
-      if (outT < 0) buf = sliceFrom(buf, -outT) // mic started before the screen
-      if (buf && outT < duration) await audioSource.add(buf)
-      audioPending = null
+      const srcStart = r.value.timestamp + micOffset
+      await writeAudio(r.value.buffer, srcStart)
+      if (srcStart >= until) break
     }
   }
 
@@ -216,11 +251,16 @@ export async function exportProject(
   }
 
   let lastReport = 0
+  let prevT = 0
   try {
     for (let i = 0; i < totalFrames; i++) {
       if (signal?.aborted) throw new ExportCancelled()
       if (writeError) throw writeError
-      const t = i / fps
+      const tOut = i / fps
+      const t = edit.toSource(tOut)
+      // a cut: the camera mask must not blend frames from both sides of it
+      if (t - prevT > 1.5 / fps) personMask?.reset()
+      prevT = t
       // advance to the latest source frame at or before t
       while (next && next.timestamp <= t + 1e-4) {
         current?.close()
@@ -266,7 +306,7 @@ export async function exportProject(
           )
         }
       }
-      await videoSource.add(t, 1 / fps)
+      await videoSource.add(tOut, 1 / fps)
       await pumpAudio(t + 1)
 
       const now = performance.now()
@@ -316,13 +356,4 @@ function silence(like: AudioBuffer, seconds: number): AudioBuffer {
     numberOfChannels: like.numberOfChannels,
     sampleRate: like.sampleRate
   })
-}
-
-/** The part of an audio buffer after `seconds`, or null if nothing is left. */
-function sliceFrom(buf: AudioBuffer, seconds: number): AudioBuffer | null {
-  const start = Math.round(seconds * buf.sampleRate)
-  if (start >= buf.length) return null
-  const out = new AudioBuffer({ length: buf.length - start, numberOfChannels: buf.numberOfChannels, sampleRate: buf.sampleRate })
-  for (let c = 0; c < buf.numberOfChannels; c++) out.copyToChannel(buf.getChannelData(c).subarray(start), c)
-  return out
 }
