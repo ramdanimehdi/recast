@@ -45,6 +45,23 @@ jobs:
       - name: Build native capture helper (macOS)
         if: runner.os == 'macOS'
         run: sh native/build-mac.sh
+      - name: Import the Mac signing certificate
+        if: runner.os == 'macOS'
+        run: |
+          KC="$RUNNER_TEMP/recast-signing.keychain-db"
+          KC_PASS="$(openssl rand -hex 24)"
+          echo "$MAC_SIGN_P12" | base64 --decode > "$RUNNER_TEMP/recast.p12"
+          security create-keychain -p "$KC_PASS" "$KC"
+          security set-keychain-settings "$KC"
+          security unlock-keychain -p "$KC_PASS" "$KC"
+          security import "$RUNNER_TEMP/recast.p12" -k "$KC" -P "$MAC_SIGN_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KC" > /dev/null
+          rm "$RUNNER_TEMP/recast.p12"
+          echo "RECAST_SIGN_KEYCHAIN=$KC" >> "$GITHUB_ENV"
+          echo "RECAST_SIGN_KEYCHAIN_PASS=$KC_PASS" >> "$GITHUB_ENV"
+        env:
+          MAC_SIGN_P12: ${{ secrets.MAC_SIGN_P12 }}
+          MAC_SIGN_PASSWORD: ${{ secrets.MAC_SIGN_PASSWORD }}
       - name: Package and upload to the draft release
         run: npx electron-builder ${{ matrix.target }} --publish always
         env:

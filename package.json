@@ -17,7 +17,7 @@
     "dist:mac": "sh native/build-mac.sh && electron-vite build && electron-builder --mac && rm -rf dist/mac dist/mac-arm64",
     "dist:win": "electron-vite build && electron-builder --win && rm -rf dist/win-unpacked",
     "build:native": "sh native/build-mac.sh",
-    "install:mac": "sh native/build-mac.sh && electron-vite build && electron-builder --mac dir --arm64 --publish never && sh scripts/sign-local-mac.sh dist/mac-arm64/Recast.app && rm -rf /Applications/Recast.app && ditto dist/mac-arm64/Recast.app /Applications/Recast.app && rm -rf dist/mac-arm64"
+    "install:mac": "sh native/build-mac.sh && electron-vite build && electron-builder --mac dir --arm64 --publish never && rm -rf /Applications/Recast.app && ditto dist/mac-arm64/Recast.app /Applications/Recast.app && rm -rf dist/mac-arm64"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.2.3",

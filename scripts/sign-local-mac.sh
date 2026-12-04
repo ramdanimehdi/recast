@@ -1,13 +1,18 @@
 #!/bin/sh
-# Re-signs a built Recast.app with the stable local identity (see setup-mac-signing.sh).
+# Signs a built Recast.app with the fixed "Recast Release Signing" certificate.
+# Every build (GitHub releases and local installs) uses the same certificate, so macOS keeps
+# Screen Recording, Accessibility, Camera and Microphone permissions across updates. An ad-hoc
+# signature changes on every build, and macOS would treat each build as a new app.
 # Usage: sh scripts/sign-local-mac.sh dist/mac-arm64/Recast.app
+# Uses ~/.recast-signing by default; CI passes RECAST_SIGN_KEYCHAIN and RECAST_SIGN_KEYCHAIN_PASS.
 set -e
 APP="$1"
-NAME="Recast Local Signing"
+NAME="${RECAST_SIGN_IDENTITY:-Recast Release Signing}"
 DIR="$HOME/.recast-signing"
-KC="$DIR/signing.keychain-db"
+KC="${RECAST_SIGN_KEYCHAIN:-$DIR/signing.keychain-db}"
+PASS="${RECAST_SIGN_KEYCHAIN_PASS:-$(cat "$DIR/keychain-pass")}"
 ENT="$(dirname "$0")/../build/entitlements.mac.plist"
-security unlock-keychain -p "$(cat "$DIR/keychain-pass")" "$KC"
+security unlock-keychain -p "$PASS" "$KC"
 # sign inside-out: helper binaries and frameworks first, then the app
 find "$APP/Contents" \( -name "*.dylib" -o -name "*.node" -o -name "recast-capture" -o -name "chrome_crashpad_handler" -o -name "ShipIt" \) -type f | while read -r f; do
   codesign --force --options runtime --timestamp=none --keychain "$KC" --sign "$NAME" "$f"
