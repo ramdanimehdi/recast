@@ -16,7 +16,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Create draft release
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "Recast $GITHUB_REF_NAME" --notes "Recast $GITHUB_REF_NAME"
+        # reuses the draft when a failed release is re-run for the same tag
+        run: gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "Recast $GITHUB_REF_NAME" --notes "Recast $GITHUB_REF_NAME"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -50,12 +51,16 @@ jobs:
         run: |
           KC="$RUNNER_TEMP/recast-signing.keychain-db"
           KC_PASS="$(openssl rand -hex 24)"
+          echo "::add-mask::$KC_PASS"
           echo "$MAC_SIGN_P12" | base64 --decode > "$RUNNER_TEMP/recast.p12"
           security create-keychain -p "$KC_PASS" "$KC"
           security set-keychain-settings "$KC"
           security unlock-keychain -p "$KC_PASS" "$KC"
           security import "$RUNNER_TEMP/recast.p12" -k "$KC" -P "$MAC_SIGN_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KC" > /dev/null
+          # codesign only finds identities in keychains on the search list
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          security find-identity -p codesigning "$KC" | grep -q "Recast Release Signing"
           rm "$RUNNER_TEMP/recast.p12"
           echo "RECAST_SIGN_KEYCHAIN=$KC" >> "$GITHUB_ENV"
           echo "RECAST_SIGN_KEYCHAIN_PASS=$KC_PASS" >> "$GITHUB_ENV"
