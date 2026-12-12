@@ -219,10 +219,10 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
 {
   const BASE = 'https://github.com/ramdanimehdi/recast/releases/latest/download/'
   const FILES = {
-    macArm: { file: 'Recast-mac-arm64.dmg', label: 'تنزيل لـ Mac (Apple Silicon)', size: '144 MB', short: 'Mac Apple Silicon' },
-    macIntel: { file: 'Recast-mac-x64.dmg', label: 'تنزيل لـ Mac (Intel)', size: '151 MB', short: 'Mac Intel' },
-    winSetup: { file: 'Recast-Setup-win-x64.exe', label: 'تنزيل لـ Windows', size: '141 MB', short: 'Windows (مثبّت)' },
-    winZip: { file: 'Recast-win-x64.zip', label: 'تنزيل لـ Windows (zip)', size: '175 MB', short: 'Windows (zip)' }
+    macArm: { file: 'Recast-mac-arm64.dmg', label: 'تنزيل لـ Mac (Apple Silicon)', size: '151 MB', short: 'Mac Apple Silicon' },
+    macIntel: { file: 'Recast-mac-x64.dmg', label: 'تنزيل لـ Mac (Intel)', size: '158 MB', short: 'Mac Intel' },
+    winSetup: { file: 'Recast-Setup-win-x64.exe', label: 'تنزيل لـ Windows', size: '148 MB', short: 'Windows (مثبّت)' },
+    winZip: { file: 'Recast-win-x64.zip', label: 'تنزيل لـ Windows (zip)', size: '182 MB', short: 'Windows (zip)' }
   }
   const ua = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent || ''
   const os = /win/i.test(ua) ? 'win' : 'mac'
