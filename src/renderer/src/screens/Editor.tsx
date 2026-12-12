@@ -10,6 +10,8 @@ import { markSaved, useEditor } from '@/lib/editorStore'
 import { formatTime } from '@/lib/media'
 import { activeCuts, EditTimeline } from '@/engine/silence'
 import { ensureLevels } from '@/lib/silenceActions'
+import { deleteCaption } from '@/lib/captionActions'
+import { setRangeEnd, setRangeStart } from '@/lib/rangeActions'
 
 const ASPECT_OPTIONS: { v: AspectRatio; label: string }[] = [
   { v: '16:9', label: 'يوتيوب 16:9' },
@@ -59,6 +61,12 @@ export function Editor({ sessionId }: { sessionId: string }): React.JSX.Element 
       if (e.code === 'Space') {
         e.preventDefault()
         s.setPlaying(!s.playing)
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && s.selectedCaptionId) {
+        deleteCaption(s.selectedCaptionId)
+      } else if (e.code === 'KeyI' && !mod) {
+        setRangeStart(s.time)
+      } else if (e.code === 'KeyO' && !mod) {
+        setRangeEnd(s.time)
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && s.selectedZoomId) {
         const id = s.selectedZoomId
         s.update((p) => {
@@ -71,6 +79,7 @@ export function Editor({ sessionId }: { sessionId: string }): React.JSX.Element 
         else s.undo()
       } else if (e.key === 'Escape') {
         s.select(null)
+        s.selectCaption(null)
       } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         const step = e.shiftKey ? 5 : 1 / 30
         s.seek(s.time + (e.key === 'ArrowRight' ? step : -step))

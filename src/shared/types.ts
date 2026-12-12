@@ -150,6 +150,48 @@ export interface SilenceSettings {
   keepActivity: boolean
 }
 
+export type CaptionAnimation = 'none' | 'fade' | 'pop' | 'slide' | 'typewriter' | 'words'
+export type CaptionBox = 'none' | 'line' | 'block' | 'word'
+export type CaptionShadow = 'none' | 'soft' | 'hard' | 'glow'
+
+/** How a caption looks. Sizes are fractions so they scale with the export resolution. */
+export interface CaptionStyle {
+  /** Font id from CAPTION_FONTS (bundled, so the export looks the same on every machine). */
+  font: string
+  bold: boolean
+  /** Text height as a fraction of the output's shorter side. */
+  size: number
+  color: string
+  /** Colour of words written between *stars*, and of the current word in "words" animation. */
+  accent: string
+  /** Outline width as a fraction of the font size (0 = none). */
+  stroke: number
+  strokeColor: string
+  shadow: CaptionShadow
+  shadowColor: string
+  /** Background: none, one pill per line, one block, or a pill behind highlighted words. */
+  box: CaptionBox
+  boxColor: string
+  boxOpacity: number
+  animation: CaptionAnimation
+  align: 'center' | 'start' | 'end'
+}
+
+/** Text written on the video. Times in recording seconds (like zooms), so removed pauses apply. */
+export interface Caption {
+  id: string
+  start: number
+  end: number
+  text: string
+  /** Centre of the text block, as a fraction of the output frame. */
+  x: number
+  y: number
+  /** Lines wrap at this fraction of the output width. */
+  width: number
+  templateId: string
+  style: CaptionStyle
+}
+
 export interface ExportSettings {
   resolution: 720 | 1080 | 2160
   fps: 30 | 60
@@ -176,6 +218,9 @@ export interface Project {
   /** Pauses removed from the export (only applied when silence.enabled). */
   cuts?: CutSegment[]
   silence?: SilenceSettings
+  captions?: Caption[]
+  /** Part of the recording chosen for export (recording seconds). null = the whole recording. */
+  range?: { start: number; end: number } | null
   export: ExportSettings
 }
 

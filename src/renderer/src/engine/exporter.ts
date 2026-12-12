@@ -21,7 +21,8 @@ import { computeLayout, drawComposite, frameAspectFor, outputSize } from './comp
 import { mediaUrl } from '@/lib/media'
 import { CameraScratch, cameraStateAt, drawCameraLayer, needsMask } from './cameraLayer'
 import { loadSegmenter, PersonMask } from './segmenter'
-import { activeCuts, EditTimeline } from './silence'
+import { EditTimeline, exportCuts } from './silence'
+import { drawCaptions, ensureCaptionFonts } from './captions'
 
 export interface ExportProgress {
   frame: number
@@ -50,6 +51,11 @@ export function targetBitrate(width: number, height: number, fps: number): numbe
   return Math.round(Math.min(90e6, Math.max(8e6, width * height * fps * bpp)))
 }
 
+export interface ExportOptions {
+  /** Export only project.range instead of the whole recording. */
+  onlyRange?: boolean
+}
+
 export class ExportCancelled extends Error {
   constructor() {
     super('cancelled')
@@ -66,7 +72,8 @@ export async function exportProject(
   mouse: MouseTrack,
   outPath: string,
   onProgress: (p: ExportProgress) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  opts: ExportOptions = {}
 ): Promise<ExportResult> {
   const startedAt = performance.now()
   const warnings: string[] = []
@@ -81,8 +88,10 @@ export async function exportProject(
   if (!videoTrack) throw new Error('لا يوجد مسار فيديو في التسجيل')
   const sink = new VideoSampleSink(videoTrack)
   const duration = project.duration
-  // removed pauses: output time → recording time
-  const edit = new EditTimeline(activeCuts(project), duration)
+  // removed pauses (and what lies outside the chosen range): output time → recording time
+  const edit = new EditTimeline(exportCuts(project, !!opts.onlyRange), duration)
+  // decoding starts where the export starts, not at the beginning of the recording
+  const t0 = edit.kept[0].start
 
   // ── audio (separate mic file) ──
   let micInput: Input | null = null
@@ -150,16 +159,16 @@ export async function exportProject(
   const layout = computeLayout(W, H, project.aspect, project.style, srcW, srcH)
 
   const totalFrames = Math.max(1, Math.round(edit.outDuration * fps))
-  const samples = sink.samples(0, Infinity)
+  const samples = sink.samples(t0, Infinity)
   let current: VideoSample | null = null
   let next: VideoSample | null = (await samples.next()).value ?? null
-  const audioIter = audioSink ? audioSink.buffers(0, Infinity) : null
+  const micOffset = project.media.micOffset ?? 0
+  const audioIter = audioSink ? audioSink.buffers(Math.max(0, t0 - micOffset), Infinity) : null
   let audioDone = !audioIter
 
   // Audio is placed by output sample position: gaps (mic started late) become silence, overlaps
   // (mic started early) are trimmed, and only the kept parts of the recording are written, with a
   // few-ms fade at every cut so there is no click.
-  const micOffset = project.media.micOffset ?? 0
   const FADE = 0.008
   let written = 0 // output samples already written
   let ki = 0 // first kept range that may still receive audio
@@ -229,7 +238,7 @@ export async function exportProject(
     camInput = new Input({ formats: ALL_FORMATS, source: new UrlSource(mediaUrl(project.id, cam.file)) })
     const ct = await camInput.getPrimaryVideoTrack()
     if (ct) {
-      camIter = new VideoSampleSink(ct).samples(0, Infinity)
+      camIter = new VideoSampleSink(ct).samples(Math.max(0, t0 - cam.offset), Infinity)
       camNext = (await camIter.next()).value ?? null
     }
     const masked = cam.background !== 'original' || cam.keyframes.some((k) => k.shape === 'cutout')
@@ -249,6 +258,8 @@ export async function exportProject(
       }
     }
   }
+
+  await ensureCaptionFonts(project.captions)
 
   let lastReport = 0
   let prevT = 0
@@ -306,6 +317,7 @@ export async function exportProject(
           )
         }
       }
+      drawCaptions(ctx, project.captions, W, H, t)
       await videoSource.add(tOut, 1 / fps)
       await pumpAudio(t + 1)
 

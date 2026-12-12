@@ -14,6 +14,8 @@ import { loadSegmenter, PersonMask } from '@/engine/segmenter'
 import { useEditor } from '@/lib/editorStore'
 import { mediaUrl } from '@/lib/media'
 import { activeCuts, EditTimeline } from '@/engine/silence'
+import { boxPadding, captionsAt, drawCaptions, ensureCaptionFonts, layoutCaption } from '@/engine/captions'
+import { updateCaption } from '@/lib/captionActions'
 
 /**
  * Live preview. Uses the exact same camera + compositor as the exporter, drawing the
@@ -73,6 +75,8 @@ export function Preview(): React.JSX.Element {
   const edit = useMemo(() => new EditTimeline(activeCuts(project), project.duration), [project])
   const editRef = useRef(edit)
   editRef.current = edit
+  /** Playback started inside the chosen export range stops at its end. */
+  const rangeStop = useRef<number | null>(null)
   const inCut = useEditor((s) => !s.playing && edit.hasCuts && !!edit.cutAt(s.time))
 
   const stateRef = useRef({ project, mouse, focus, frameAspect })
@@ -120,7 +124,24 @@ export function Preview(): React.JSX.Element {
         scratch
       )
     }
+    // paused: captions in their final look; playing: with their animation, like the export
+    drawCaptions(ctx, p.captions, canvas.width, canvas.height, t, !useEditor.getState().playing)
   }
+
+  // captions use bundled fonts: wait for them, then redraw (and re-measure the drag handles)
+  const [fontsReady, setFontsReady] = useState(0)
+  useEffect(() => {
+    let cancelled = false
+    void ensureCaptionFonts(project.captions).then(() => {
+      if (cancelled) return
+      setFontsReady((n) => n + 1)
+      if (!useEditor.getState().playing) draw()
+    })
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.captions])
 
   const bgImageRef = useRef<HTMLImageElement | null>(null)
   bgImageRef.current = bgImage
@@ -200,6 +221,8 @@ export function Preview(): React.JSX.Element {
         if (cut.end >= project.duration - 0.05) v.currentTime = editRef.current.kept[0].start
         else v.currentTime = cut.end
       }
+      const r = project.range
+      rangeStop.current = r && v.currentTime >= r.start - 0.01 && v.currentTime < r.end - 0.05 ? r.end : null
       if (a) a.currentTime = Math.max(0, v.currentTime - micOffset)
       const cv = camRef.current
       if (cv) cv.currentTime = Math.max(0, v.currentTime - camOffset)
@@ -235,6 +258,10 @@ export function Preview(): React.JSX.Element {
             const cv0 = camRef.current
             if (cv0) cv0.currentTime = Math.max(0, cut.end - camOffset)
           }
+        }
+        if (rangeStop.current !== null && v.currentTime >= rangeStop.current) {
+          v.pause()
+          useEditor.getState().setPlaying(false)
         }
         draw()
         useEditor.getState().setTimeFromPlayback(v.currentTime)
@@ -336,6 +363,7 @@ export function Preview(): React.JSX.Element {
         />
       )}
       {cam?.enabled && !playing && !pickCenter && box.w > 0 && <CameraHandle box={box} />}
+      {!playing && !pickCenter && box.w > 0 && <CaptionHandles box={box} fontsReady={fontsReady} />}
     </div>
   )
 }
@@ -408,6 +436,96 @@ function CameraHandle({ box }: { box: { w: number; h: number } }): React.JSX.Ele
           title="اسحب لتغيير الحجم"
         />
       </div>
+    </div>
+  )
+}
+
+let measureCtx: OffscreenCanvasRenderingContext2D | null = null
+
+/**
+ * Captions on screen at the playhead: click to select, drag to move, drag the corner to change
+ * the text size. Measured with the same layout code that draws them.
+ */
+function CaptionHandles({ box, fontsReady }: { box: { w: number; h: number }; fontsReady: number }): React.JSX.Element | null {
+  const project = useEditor((s) => s.project)!
+  const time = useEditor((s) => s.time)
+  const selectedId = useEditor((s) => s.selectedCaptionId)
+  const drag = useRef<{ id: string; kind: 'move' | 'size'; x0: number; y0: number; x: number; y: number; size: number } | null>(null)
+  const visible = captionsAt(project.captions, time)
+  if (!visible.length) return null
+  measureCtx ??= new OffscreenCanvas(8, 8).getContext('2d')
+  if (!measureCtx) return null
+  void fontsReady
+
+  const begin = (e: React.PointerEvent, id: string, kind: 'move' | 'size'): void => {
+    e.stopPropagation()
+    e.currentTarget.setPointerCapture(e.pointerId)
+    const c = project.captions!.find((x) => x.id === id)!
+    useEditor.getState().selectCaption(id)
+    useEditor.getState().update(() => undefined) // one undo step per drag
+    drag.current = { id, kind, x0: e.clientX, y0: e.clientY, x: c.x, y: c.y, size: c.style.size }
+  }
+  const move = (e: React.PointerEvent): void => {
+    const d = drag.current
+    if (!d) return
+    const dx = e.clientX - d.x0
+    const dy = e.clientY - d.y0
+    updateCaption(
+      d.id,
+      (c) => {
+        if (d.kind === 'move') {
+          c.x = Math.round(Math.min(1, Math.max(0, d.x + dx / box.w)) * 1000) / 1000
+          c.y = Math.round(Math.min(1, Math.max(0, d.y + dy / box.h)) * 1000) / 1000
+        } else {
+          const minSide = Math.min(box.w, box.h)
+          c.style.size = Math.round(Math.min(0.25, Math.max(0.02, d.size + dy / minSide / 3)) * 1000) / 1000
+        }
+      },
+      false
+    )
+  }
+  const end = (): void => {
+    drag.current = null
+  }
+
+  return (
+    <div
+      className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
+      style={{ width: box.w, height: box.h }}
+    >
+      {visible.map((c) => {
+        const L = layoutCaption(measureCtx!, c, box.w, box.h)
+        const pad = boxPadding(L.px)
+        const sel = c.id === selectedId
+        return (
+          <div
+            key={c.id}
+            className={`group pointer-events-auto absolute cursor-move rounded-md ${
+              sel ? 'ring-2 ring-ember-500' : 'ring-1 ring-white/0 hover:ring-white/60'
+            }`}
+            style={{
+              left: L.bounds.x - pad.x,
+              top: L.bounds.y - pad.y,
+              width: L.bounds.w + pad.x * 2,
+              height: L.bounds.h + pad.y * 2
+            }}
+            onPointerDown={(e) => begin(e, c.id, 'move')}
+            onPointerMove={move}
+            onPointerUp={end}
+            title="اسحب لتحريك الكتابة"
+          >
+            <div
+              className={`absolute -bottom-1.5 -left-1.5 size-4 cursor-nesw-resize rounded-full border-2 border-white bg-ember-500 shadow transition ${
+                sel ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+              }`}
+              onPointerDown={(e) => begin(e, c.id, 'size')}
+              onPointerMove={move}
+              onPointerUp={end}
+              title="اسحب لتكبير الخط أو تصغيره"
+            />
+          </div>
+        )
+      })}
     </div>
   )
 }

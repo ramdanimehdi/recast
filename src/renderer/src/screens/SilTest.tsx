@@ -3,6 +3,7 @@ import { exportProject } from '@/engine/exporter'
 import { measureLevels } from '@/engine/levels'
 import { activityTimes, DEFAULT_SILENCE, detectSilences, EditTimeline } from '@/engine/silence'
 import { mediaUrl } from '@/lib/media'
+import { CAPTION_TEMPLATES } from '@shared/captions'
 
 /**
  * Dev tool (RECAST_SILTEST=<sessionId>): measures a real session's mic, finds the pauses and
@@ -55,8 +56,31 @@ async function run(sessionId: string, log: string[]): Promise<void> {
   p.cuts = r.cuts
   p.silence = settings
   p.export = { resolution: 720, fps: 30 }
+  // RECAST_SILTEST_RANGE="5-15" exports only that part; RECAST_SILTEST_CAPTIONS=1 adds one caption
+  // per template, 1.5 s each, from the start of the export
+  const opts = await window.recast.debug.siltestOpts()
+  if (opts.range) {
+    const [a, b] = opts.range.split('-').map(Number)
+    p.range = { start: a, end: b }
+    log.push(`range ${a} → ${b}`)
+  }
+  if (opts.captions) {
+    const from = p.range?.start ?? 0
+    p.captions = CAPTION_TEMPLATES.map((tpl, i) => ({
+      id: `c${i}`,
+      start: from + i * 1.5,
+      end: from + i * 1.5 + 1.5,
+      text: tpl.sample,
+      x: tpl.x,
+      y: tpl.y,
+      width: tpl.width,
+      templateId: tpl.id,
+      style: structuredClone(tpl.style)
+    }))
+    log.push(`captions: ${p.captions.length}`)
+  }
   const out = await window.recast.debug.segtestOut()
   t0 = performance.now()
-  const res = await exportProject(p, mouse, out, () => undefined)
+  const res = await exportProject(p, mouse, out, () => undefined, undefined, { onlyRange: !!p.range })
   log.push(`exported ${out} in ${((performance.now() - t0) / 1000).toFixed(1)} s, audio ${res.audioCodec}, warnings ${res.warnings.join('; ') || 'none'}`)
 }

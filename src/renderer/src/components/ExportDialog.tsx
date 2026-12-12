@@ -4,7 +4,7 @@ import { outputSize } from '@/engine/compositor'
 import { ExportCancelled, exportProject, targetBitrate, type ExportProgress, type ExportResult } from '@/engine/exporter'
 import { useEditor } from '@/lib/editorStore'
 import { formatTime } from '@/lib/media'
-import { activeCuts, EditTimeline } from '@/engine/silence'
+import { EditTimeline, exportCuts } from '@/engine/silence'
 import { detectAndApplySilences, setSilenceEnabled } from '@/lib/silenceActions'
 
 type Phase = { kind: 'setup' } | { kind: 'running'; p: ExportProgress | null } | { kind: 'done'; r: ExportResult } | { kind: 'error'; msg: string }
@@ -17,7 +17,12 @@ export function ExportDialog({ onClose }: { onClose: () => void }): React.JSX.El
   const [detecting, setDetecting] = useState(false)
   const [silenceNote, setSilenceNote] = useState<string | null>(null)
   const levelsState = useEditor((s) => s.levelsState)
-  const edit = new EditTimeline(activeCuts(project), project.duration)
+  const range = project.range && project.range.end - project.range.start > 0.05 ? project.range : null
+  const [onlyRange, setOnlyRange] = useState(!!range)
+  const useRange = onlyRange && !!range
+  const edit = new EditTimeline(exportCuts(project, useRange), project.duration)
+  // length of what would be exported without the removed pauses, to show what they save
+  const spanLen = useRange ? range!.end - range!.start : project.duration
   const cuts = project.cuts ?? []
   const silenceOn = !!project.silence?.enabled && cuts.length > 0
   const toggleSilences = async (on: boolean): Promise<void> => {
@@ -45,13 +50,16 @@ export function ExportDialog({ onClose }: { onClose: () => void }): React.JSX.El
 
   const run = async (): Promise<void> => {
     const safeName = project.name.replace(/[\\/:*?"<>|]/g, '-')
-    const path = await window.recast.exporter.choosePath(`${safeName} ${project.aspect.replace(':', 'x')}.mp4`)
+    const part = useRange ? ` مقطع ${formatTime(range!.start).replace(':', '.')}` : ''
+    const path = await window.recast.exporter.choosePath(`${safeName}${part} ${project.aspect.replace(':', 'x')}.mp4`)
     if (!path) return
     useEditor.getState().setPlaying(false)
     abort.current = new AbortController()
     setPhase({ kind: 'running', p: null })
     try {
-      const r = await exportProject(project, mouse, path, (p) => setPhase({ kind: 'running', p }), abort.current.signal)
+      const r = await exportProject(project, mouse, path, (p) => setPhase({ kind: 'running', p }), abort.current.signal, {
+        onlyRange: useRange
+      })
       setPhase({ kind: 'done', r })
     } catch (err) {
       if (err instanceof ExportCancelled) setPhase({ kind: 'setup' })
@@ -73,6 +81,34 @@ export function ExportDialog({ onClose }: { onClose: () => void }): React.JSX.El
 
         {phase.kind === 'setup' && (
           <>
+            <div className="mb-4">
+              <div className="mb-2 text-xs font-medium text-ink-300">ماذا تصدّر؟</div>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setOnlyRange(false)}
+                  className={`flex-1 rounded-lg py-2 text-sm ${!useRange ? 'bg-ember-500 text-white' : 'bg-ink-700 hover:bg-ink-600'}`}
+                >
+                  الفيديو كاملاً
+                </button>
+                <button
+                  onClick={() => setOnlyRange(true)}
+                  disabled={!range}
+                  className={`flex-1 rounded-lg py-2 text-sm disabled:opacity-40 ${useRange ? 'bg-ember-500 text-white' : 'bg-ink-700 hover:bg-ink-600'}`}
+                >
+                  المقطع المحدد
+                  {range && (
+                    <span className="num ms-2 inline-block text-xs opacity-80" dir="ltr">
+                      {formatTime(range.start)}–{formatTime(range.end)}
+                    </span>
+                  )}
+                </button>
+              </div>
+              {!range && (
+                <p className="mt-1.5 text-xs text-ink-400">
+                  لتصدير جزء فقط: حدّد مقطعاً في الشريط الزمني بزر «⟦ تحديد مقطع» أو بمفتاحَي I و O.
+                </p>
+              )}
+            </div>
             <div className="mb-4">
               <div className="mb-2 text-xs font-medium text-ink-300">الدقة</div>
               <div className="flex gap-2">
@@ -115,7 +151,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }): React.JSX.El
                 </label>
                 {silenceOn && (
                   <p className="mt-1 text-xs text-ink-400">
-                    <span className="num">{cuts.length}</span> سكتة · يوفّر <span className="num">{formatTime(project.duration - edit.outDuration, true)}</span>{' '}
+                    <span className="num">{cuts.length}</span> سكتة · يوفّر <span className="num">{formatTime(spanLen - edit.outDuration, true)}</span>{' '}
                     — راجعها في الشريط الزمني أو في تبويب «السكتات».
                   </p>
                 )}
@@ -136,7 +172,9 @@ export function ExportDialog({ onClose }: { onClose: () => void }): React.JSX.El
               <div className="flex justify-between">
                 <span>المدة</span>
                 <span className="num">
-                  {edit.hasCuts ? `${formatTime(edit.outDuration)} (بدل ${formatTime(project.duration)})` : formatTime(project.duration)}
+                  {edit.outDuration < spanLen - 0.05
+                    ? `${formatTime(edit.outDuration)} (بدل ${formatTime(spanLen)})`
+                    : formatTime(edit.outDuration)}
                 </span>
               </div>
             </div>

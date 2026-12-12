@@ -112,7 +112,40 @@ function createMainWindow(): void {
     controlWin?.destroy()
     controlWin = null
   })
-  loadRoute(mainWin, SELFTEST ? 'selftest' : SEGTEST ? `segtest/${encodeURIComponent(SEGTEST)}` : SILTEST ? `siltest/${encodeURIComponent(SILTEST)}` : 'home')
+  const uiShot = !app.isPackaged ? process.env.RECAST_UISHOT : undefined
+  loadRoute(
+    mainWin,
+    SELFTEST
+      ? 'selftest'
+      : SEGTEST
+        ? `segtest/${encodeURIComponent(SEGTEST)}`
+        : SILTEST
+          ? `siltest/${encodeURIComponent(SILTEST)}`
+          : uiShot
+            ? `editor/${encodeURIComponent(uiShot)}`
+            : 'home'
+  )
+  if (uiShot) void runUiShot(mainWin)
+}
+
+/**
+ * Dev tool (unpackaged only): RECAST_UISHOT=<sessionId> opens the editor, then runs the steps in
+ * the JSON file RECAST_UISHOT_STEPS ([{ js?, wait?, shot? }]) and saves the screenshots.
+ */
+async function runUiShot(win: BrowserWindow): Promise<void> {
+  const { readFile, writeFile } = await import('node:fs/promises')
+  const steps: { js?: string; wait?: number; shot?: string }[] = JSON.parse(
+    await readFile(process.env.RECAST_UISHOT_STEPS ?? '', 'utf8')
+  )
+  await new Promise<void>((r) => win.webContents.once('did-finish-load', () => r()))
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+  await sleep(3000)
+  for (const step of steps) {
+    if (step.js) console.log('[uishot]', JSON.stringify(await win.webContents.executeJavaScript(step.js).catch((e) => String(e))))
+    await sleep(step.wait ?? 600)
+    if (step.shot) await writeFile(step.shot, (await win.webContents.capturePage()).toPNG())
+  }
+  app.exit(0)
 }
 
 function getControlWindow(display: DisplayInfo): BrowserWindow {
@@ -490,6 +523,10 @@ function registerIpc(): void {
 
   if (SEGTEST || SILTEST) {
     ipcMain.handle('siltest:cuts', () => process.env.RECAST_SILTEST_CUTS ?? '')
+    ipcMain.handle('siltest:opts', () => ({
+      range: process.env.RECAST_SILTEST_RANGE ?? '',
+      captions: process.env.RECAST_SILTEST_CAPTIONS === '1'
+    }))
     ipcMain.handle('segtest:out', () =>
       process.env.RECAST_SEGTEST_OUT ?? join(tmpdir(), SILTEST ? 'recast-siltest.mp4' : 'recast-segtest.png')
     )

@@ -13,10 +13,11 @@ import { silenceSettings } from '@/engine/silence'
 import { clearSilences, detectAndApplySilences, setSilenceEnabled } from '@/lib/silenceActions'
 import type { SilenceSettings } from '@shared/types'
 
-type Tab = 'zoom' | 'camera' | 'silence' | 'style'
+import { CaptionPanel } from './CaptionPanel'
 
 export function Inspector(): React.JSX.Element {
-  const [tab, setTab] = useState<Tab>('zoom')
+  const tab = useEditor((s) => s.inspectorTab)
+  const setTab = useEditor.getState().setInspectorTab
   return (
     <aside className="flex w-[300px] shrink-0 flex-col overflow-hidden rounded-2xl bg-ink-850">
       <div className="flex gap-1 border-b border-white/5 p-2">
@@ -25,13 +26,14 @@ export function Inspector(): React.JSX.Element {
             ['zoom', 'التكبير'],
             ['camera', 'الكاميرا'],
             ['silence', 'السكتات'],
+            ['captions', 'الكتابة'],
             ['style', 'التصميم']
           ] as const
         ).map(([k, label]) => (
           <button
             key={k}
             onClick={() => setTab(k)}
-            className={`flex-1 rounded-lg py-2 text-sm font-medium transition ${
+            className={`flex-1 rounded-lg py-2 text-[13px] font-medium transition ${
               tab === k ? 'bg-ink-700 text-white' : 'text-ink-400 hover:text-ink-200'
             }`}
           >
@@ -46,6 +48,8 @@ export function Inspector(): React.JSX.Element {
           <CameraPanel />
         ) : tab === 'silence' ? (
           <SilencePanel />
+        ) : tab === 'captions' ? (
+          <CaptionPanel />
         ) : (
           <StylePanel />
         )}

@@ -1,10 +1,14 @@
 import { create } from 'zustand'
 import type { MouseTrack, Project } from '@shared/types'
 
+export type InspectorTab = 'zoom' | 'camera' | 'silence' | 'captions' | 'style'
+
 interface EditorState {
   project: Project | null
   mouse: MouseTrack | null
   selectedZoomId: string | null
+  selectedCaptionId: string | null
+  inspectorTab: InspectorTab
   time: number
   playing: boolean
   /** Bumped when the user seeks, so the preview moves the <video> element. */
@@ -23,6 +27,8 @@ interface EditorState {
   undo(): void
   redo(): void
   select(id: string | null): void
+  selectCaption(id: string | null): void
+  setInspectorTab(tab: InspectorTab): void
   seek(t: number): void
   setTimeFromPlayback(t: number): void
   setPlaying(p: boolean): void
@@ -36,6 +42,8 @@ export const useEditor = create<EditorState>((set, get) => ({
   project: null,
   mouse: null,
   selectedZoomId: null,
+  selectedCaptionId: null,
+  inspectorTab: 'zoom',
   time: 0,
   playing: false,
   seekNonce: 0,
@@ -51,6 +59,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       project,
       mouse,
       selectedZoomId: null,
+      selectedCaptionId: null,
       time: 0,
       playing: false,
       past: [],
@@ -86,7 +95,10 @@ export const useEditor = create<EditorState>((set, get) => ({
     set({ project: future[0], future: future.slice(1), past: [...past, project] })
   },
 
-  select: (id) => set({ selectedZoomId: id, pickCenter: false }),
+  select: (id) => set({ selectedZoomId: id, pickCenter: false, ...(id ? { selectedCaptionId: null } : {}) }),
+  selectCaption: (id) =>
+    set({ selectedCaptionId: id, ...(id ? { selectedZoomId: null, pickCenter: false, inspectorTab: 'captions' as const } : {}) }),
+  setInspectorTab: (tab) => set({ inspectorTab: tab }),
   seek: (t) => {
     const d = get().project?.duration ?? 0
     set({ time: Math.max(0, Math.min(d, t)), seekNonce: get().seekNonce + 1 })

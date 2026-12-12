@@ -90,6 +90,7 @@ const api = {
     capture: (file: string): Promise<string> => ipcRenderer.invoke('debug:capture', file),
     segtestOut: (): Promise<string> => ipcRenderer.invoke('segtest:out'),
     siltestCuts: (): Promise<string> => ipcRenderer.invoke('siltest:cuts'),
+    siltestOpts: (): Promise<{ range: string; captions: boolean }> => ipcRenderer.invoke('siltest:opts'),
     selftestDone: (result: { ok: boolean; log: string[] }): Promise<void> =>
       ipcRenderer.invoke('selftest:done', result)
   }

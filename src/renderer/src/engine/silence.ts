@@ -32,6 +32,20 @@ export function activeCuts(p: Project): CutSegment[] {
   return p.silence?.enabled ? (p.cuts ?? []) : []
 }
 
+/**
+ * Everything left out of an export: the removed pauses, plus what lies outside the chosen range
+ * when only a part of the recording is exported.
+ */
+export function exportCuts(p: Project, onlyRange: boolean): Pick<CutSegment, 'start' | 'end'>[] {
+  const cuts: Pick<CutSegment, 'start' | 'end'>[] = [...activeCuts(p)]
+  const r = p.range
+  if (onlyRange && r && r.end - r.start > 0.05) {
+    if (r.start > 0) cuts.push({ start: 0, end: r.start })
+    if (r.end < p.duration) cuts.push({ start: r.end, end: p.duration })
+  }
+  return cuts
+}
+
 export interface Range {
   start: number
   end: number

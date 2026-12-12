@@ -5,8 +5,12 @@ import { useEditor } from '@/lib/editorStore'
 import { formatTime } from '@/lib/media'
 import { LEVEL_RATE } from '@/engine/silence'
 import { detectAndApplySilences, setSilenceEnabled } from '@/lib/silenceActions'
+import { addCaption } from '@/lib/captionActions'
+import { setRangeEnd, setRangeStart } from '@/lib/rangeActions'
 
 const MIN_ZOOM_LEN = 1
+const MIN_CAPTION_LEN = 0.3
+const MIN_RANGE = 0.5
 const NEW_ZOOM_LEN = 3
 
 type Drag =
@@ -14,6 +18,12 @@ type Drag =
   | { kind: 'move'; id: string; offset: number; before: number; after: number; len: number; moved: boolean }
   | { kind: 'resize-start'; id: string; min: number; max: number }
   | { kind: 'resize-end'; id: string; min: number; max: number }
+  | { kind: 'cap-move'; id: string; offset: number; len: number }
+  | { kind: 'cap-start'; id: string }
+  | { kind: 'cap-end'; id: string }
+  | { kind: 'range-start' }
+  | { kind: 'range-end' }
+  | { kind: 'range-move'; offset: number; len: number }
 
 /** Neighbouring limits so zoom blocks never overlap. */
 function limits(zooms: ZoomSegment[], id: string, duration: number): { before: number; after: number } {
@@ -31,6 +41,7 @@ export function Timeline(): React.JSX.Element {
   const mouse = useEditor((s) => s.mouse)!
   const time = useEditor((s) => s.time)
   const selected = useEditor((s) => s.selectedZoomId)
+  const selectedCaption = useEditor((s) => s.selectedCaptionId)
   const levels = useEditor((s) => s.levels)
   const levelsState = useEditor((s) => s.levelsState)
   const [detecting, setDetecting] = useState(false)
@@ -75,6 +86,40 @@ export function Timeline(): React.JSX.Element {
       const t = tOf(e.clientX)
       if (d.kind === 'seek') {
         seek(t)
+        return
+      }
+      if (d.kind === 'range-start' || d.kind === 'range-end' || d.kind === 'range-move') {
+        update(
+          (p) => {
+            const r = p.range
+            if (!r) return
+            if (d.kind === 'range-start') r.start = round(Math.max(0, Math.min(r.end - MIN_RANGE, t)))
+            else if (d.kind === 'range-end') r.end = round(Math.min(duration, Math.max(r.start + MIN_RANGE, t)))
+            else {
+              const start = Math.max(0, Math.min(duration - d.len, t - d.offset))
+              r.start = round(start)
+              r.end = round(start + d.len)
+            }
+          },
+          { history: false }
+        )
+        if (d.kind !== 'range-move') seek(t)
+        return
+      }
+      if (d.kind === 'cap-move' || d.kind === 'cap-start' || d.kind === 'cap-end') {
+        update(
+          (p) => {
+            const c = p.captions?.find((x) => x.id === d.id)
+            if (!c) return
+            if (d.kind === 'cap-move') {
+              const start = Math.max(0, Math.min(duration - d.len, t - d.offset))
+              c.start = round(start)
+              c.end = round(start + d.len)
+            } else if (d.kind === 'cap-start') c.start = round(Math.max(0, Math.min(c.end - MIN_CAPTION_LEN, t)))
+            else c.end = round(Math.min(duration, Math.max(c.start + MIN_CAPTION_LEN, t)))
+          },
+          { history: false }
+        )
         return
       }
       update(
@@ -123,6 +168,24 @@ export function Timeline(): React.JSX.Element {
     }
   }
 
+  const beginCaptionDrag = (e: React.PointerEvent, id: string, kind: 'cap-move' | 'cap-start' | 'cap-end'): void => {
+    e.stopPropagation()
+    useEditor.getState().selectCaption(id)
+    update(() => undefined)
+    const c = project.captions!.find((x) => x.id === id)!
+    drag.current =
+      kind === 'cap-move' ? { kind, id, offset: tOf(e.clientX) - c.start, len: c.end - c.start } : { kind, id }
+  }
+
+  const beginRangeDrag = (e: React.PointerEvent, kind: 'range-start' | 'range-end' | 'range-move'): void => {
+    e.stopPropagation()
+    const r = project.range
+    if (!r) return
+    update(() => undefined)
+    drag.current =
+      kind === 'range-move' ? { kind, offset: tOf(e.clientX) - r.start, len: r.end - r.start } : { kind }
+  }
+
   const addZoomAt = (t: number): void => {
     const others = [...project.zooms].sort((a, b) => a.start - b.start)
     let start = Math.max(0, t - 0.5)
@@ -144,6 +207,8 @@ export function Timeline(): React.JSX.Element {
   }
 
   const cuts = project.cuts ?? []
+  const range = project.range ?? null
+  const captions = project.captions ?? []
   const cutsOn = !!project.silence?.enabled
   const removedSec = cuts.reduce((sum, c) => sum + (c.end - c.start), 0)
   const micOffset = project.media.micOffset ?? 0
@@ -206,13 +271,39 @@ export function Timeline(): React.JSX.Element {
               {detecting || levelsState === 'loading' ? 'جارٍ تحليل الصوت…' : '✂ حذف السكتات'}
             </button>
           )}
+          {range ? (
+            <span className="flex items-center gap-1 rounded-md bg-gold-500/15 px-2 py-0.5 text-gold-500">
+              المقطع المحدد <span className="num">{formatTime(range.start, true)} – {formatTime(range.end, true)}</span>
+              <button className="rounded px-1 hover:bg-gold-500/20" onClick={() => setRangeStart(time)} title="البداية عند المؤشر (I)">
+                ⇤
+              </button>
+              <button className="rounded px-1 hover:bg-gold-500/20" onClick={() => setRangeEnd(time)} title="النهاية عند المؤشر (O)">
+                ⇥
+              </button>
+              <button
+                className="rounded px-1 hover:bg-gold-500/20"
+                onClick={() => update((p) => void (p.range = null))}
+                title="إلغاء التحديد"
+              >
+                ✕
+              </button>
+            </span>
+          ) : (
+            <button
+              className="rounded-md bg-gold-500/80 px-2.5 py-1 font-medium text-ink-950 hover:bg-gold-500"
+              onClick={() => setRangeStart(time)}
+              title="حدّد جزءاً من التسجيل لتصديره وحده (I للبداية، O للنهاية)"
+            >
+              ⟦ تحديد مقطع
+            </button>
+          )}
           {cuts.length > 0 && (
             <label className="flex items-center gap-1.5 text-ink-300">
               <input type="checkbox" checked={cutsOn} onChange={(e) => setSilenceEnabled(e.target.checked)} />
               تطبيق الحذف (<span className="num">{cuts.length}</span> · <span className="num">−{formatTime(removedSec)}</span>)
             </label>
           )}
-          <span>اسحب الكتلة لتحريكها، وحوافها لتغيير مدتها. انقر نقراً مزدوجاً على المسار لإضافة تكبير.</span>
+          <span className="hidden xl:inline">اسحب الكتلة لتحريكها وحوافها لتغيير مدتها، وانقر مرتين على المسار لإضافة عنصر.</span>
         </div>
         <label className="flex items-center gap-2">
           تقريب الشريط
@@ -243,6 +334,23 @@ export function Timeline(): React.JSX.Element {
                 <span className="num absolute left-1 top-1 text-[10px] text-ink-400">{formatTime(t)}</span>
               </div>
             ))}
+            {range && (
+              <div
+                className="absolute inset-y-0.5 cursor-grab rounded-sm bg-gold-500/35 ring-1 ring-gold-500 active:cursor-grabbing"
+                style={{ left: xOf(range.start), width: Math.max(4, xOf(range.end) - xOf(range.start)) }}
+                onPointerDown={(e) => beginRangeDrag(e, 'range-move')}
+                title="المقطع الذي سيُصدَّر — اسحبه أو اسحب حافتيه"
+              >
+                <span
+                  className="absolute inset-y-0 -left-1 w-2.5 cursor-ew-resize rounded-sm bg-gold-500"
+                  onPointerDown={(e) => beginRangeDrag(e, 'range-start')}
+                />
+                <span
+                  className="absolute inset-y-0 -right-1 w-2.5 cursor-ew-resize rounded-sm bg-gold-500"
+                  onPointerDown={(e) => beginRangeDrag(e, 'range-end')}
+                />
+              </div>
+            )}
           </div>
 
           {/* screen clip */}
@@ -316,6 +424,58 @@ export function Timeline(): React.JSX.Element {
             })}
           </div>
 
+          {/* captions */}
+          <div
+            className="relative h-10 border-t border-white/5"
+            onPointerDown={(e) => {
+              useEditor.getState().selectCaption(null)
+              drag.current = { kind: 'seek' }
+              seek(tOf(e.clientX))
+            }}
+            onDoubleClick={(e) => {
+              seek(tOf(e.clientX))
+              addCaption(captions.length ? captions[captions.length - 1].templateId : 'classic')
+            }}
+          >
+            {captions.length === 0 && (
+              <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[11px] text-ink-500" dir="rtl">
+                الكتابة — انقر مرتين لإضافة نص
+              </span>
+            )}
+            {captions.map((c) => {
+              const sel = c.id === selectedCaption
+              const w = Math.max(6, xOf(c.end) - xOf(c.start))
+              return (
+                <div
+                  key={c.id}
+                  className={`absolute inset-y-1.5 flex cursor-grab items-center overflow-hidden rounded-md text-[11px] active:cursor-grabbing ${
+                    sel
+                      ? 'bg-violet-500 text-white ring-2 ring-white/80'
+                      : 'bg-violet-500/40 text-white/90 ring-1 ring-violet-400/70 hover:bg-violet-500/60'
+                  }`}
+                  style={{ left: xOf(c.start), width: w }}
+                  onPointerDown={(e) => beginCaptionDrag(e, c.id, 'cap-move')}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  title={c.text}
+                >
+                  <span
+                    className="absolute inset-y-0 left-0 w-2 cursor-ew-resize hover:bg-white/30"
+                    onPointerDown={(e) => beginCaptionDrag(e, c.id, 'cap-start')}
+                  />
+                  {w > 30 && (
+                    <span className="pointer-events-none mx-2 truncate" dir="auto">
+                      {c.text.replace(/\*/g, '').split('\n')[0]}
+                    </span>
+                  )}
+                  <span
+                    className="absolute inset-y-0 right-0 w-2 cursor-ew-resize hover:bg-white/30"
+                    onPointerDown={(e) => beginCaptionDrag(e, c.id, 'cap-end')}
+                  />
+                </div>
+              )
+            })}
+          </div>
+
           {/* mic + removed pauses */}
           {project.media.mic && (
             <div
@@ -363,10 +523,18 @@ export function Timeline(): React.JSX.Element {
             cuts.map((c) => (
               <div
                 key={`dim-${c.id}`}
-                className="pointer-events-none absolute top-6 h-[85px] bg-black/45"
+                className="pointer-events-none absolute top-6 h-[126px] bg-black/45"
                 style={{ left: xOf(c.start), width: xOf(c.end) - xOf(c.start) }}
               />
             ))}
+
+          {/* outside the chosen part */}
+          {range && (
+            <>
+              <div className="pointer-events-none absolute bottom-0 left-0 top-6 bg-black/50" style={{ width: xOf(range.start) }} />
+              <div className="pointer-events-none absolute bottom-0 right-0 top-6 bg-black/50" style={{ left: xOf(range.end) }} />
+            </>
+          )}
 
           {/* playhead */}
           <div className="pointer-events-none absolute inset-y-0 w-0" style={{ left: xOf(time) }}>
