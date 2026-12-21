@@ -3,6 +3,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { protocol } from 'electron'
+import { modelFile } from './models'
 import { sessionDir } from './sessions'
 
 export const MEDIA_SCHEME = 'recast'
@@ -23,10 +24,19 @@ const MIME: Record<string, string> = {
   json: 'application/json',
   mov: 'video/quicktime',
   js: 'text/javascript',
+  mjs: 'text/javascript',
   wasm: 'application/wasm',
   tflite: 'application/octet-stream',
   png: 'image/png',
-  jpg: 'image/jpeg'
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  mp3: 'audio/mpeg',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  srt: 'text/plain; charset=utf-8'
 }
 
 /**
@@ -46,6 +56,20 @@ export function handleMediaProtocol(): void {
         return new Response(body, {
           headers: {
             'Content-Type': MIME[file.split('.').pop() ?? ''] ?? 'application/octet-stream',
+            'Access-Control-Allow-Origin': '*'
+          }
+        })
+      }
+      if (url.hostname === 'models') {
+        // speech-to-text model files, downloaded once (see models.ts)
+        const file = modelFile(url.pathname.split('/').filter(Boolean).map(decodeURIComponent).join('/'))
+        if (!file) return new Response('not found', { status: 404 })
+        const { size } = await stat(file)
+        const body = Readable.toWeb(createReadStream(file)) as ReadableStream
+        return new Response(body, {
+          headers: {
+            'Content-Type': file.endsWith('.json') ? 'application/json' : 'application/octet-stream',
+            'Content-Length': String(size),
             'Access-Control-Allow-Origin': '*'
           }
         })

@@ -4,7 +4,8 @@ import { outputSize } from '@/engine/compositor'
 import { ExportCancelled, exportProject, targetBitrate, type ExportProgress, type ExportResult } from '@/engine/exporter'
 import { useEditor } from '@/lib/editorStore'
 import { formatTime } from '@/lib/media'
-import { EditTimeline, exportCuts } from '@/engine/silence'
+import { Program } from '@/engine/program'
+import { buildSrt } from '@/engine/srt'
 import { detectAndApplySilences, setSilenceEnabled } from '@/lib/silenceActions'
 
 type Phase = { kind: 'setup' } | { kind: 'running'; p: ExportProgress | null } | { kind: 'done'; r: ExportResult } | { kind: 'error'; msg: string }
@@ -20,7 +21,12 @@ export function ExportDialog({ onClose }: { onClose: () => void }): React.JSX.El
   const range = project.range && project.range.end - project.range.start > 0.05 ? project.range : null
   const [onlyRange, setOnlyRange] = useState(!!range)
   const useRange = onlyRange && !!range
-  const edit = new EditTimeline(exportCuts(project, useRange), project.duration)
+  const program = new Program(project, useRange)
+  const edit = program.edit
+  const cardsLen = program.intro + program.outro
+  const hasCaptions = (project.captions?.length ?? 0) > 0
+  const [withSrt, setWithSrt] = useState(() => localStorage.getItem('recast.export.srt') === '1')
+  const [srtPath, setSrtPath] = useState<string | null>(null)
   // length of what would be exported without the removed pauses, to show what they save
   const spanLen = useRange ? range!.end - range!.start : project.duration
   const cuts = project.cuts ?? []
@@ -60,6 +66,20 @@ export function ExportDialog({ onClose }: { onClose: () => void }): React.JSX.El
       const r = await exportProject(project, mouse, path, (p) => setPhase({ kind: 'running', p }), abort.current.signal, {
         onlyRange: useRange
       })
+      setSrtPath(null)
+      if (withSrt && hasCaptions) {
+        // subtitles next to the video, same name: YouTube, Facebook and players pick them up
+        const sp = path.replace(/\.mp4$/i, '') + '.srt'
+        try {
+          const bytes = new TextEncoder().encode('\ufeff' + buildSrt(project.captions, program))
+          const id = await window.recast.exporter.open(sp)
+          await window.recast.exporter.write(id, 0, bytes)
+          await window.recast.exporter.close(id)
+          setSrtPath(sp)
+        } catch (err) {
+          r.warnings.push(`تعذر حفظ ملف الترجمة: ${String(err)}`)
+        }
+      }
       setPhase({ kind: 'done', r })
     } catch (err) {
       if (err instanceof ExportCancelled) setPhase({ kind: 'setup' })
@@ -158,6 +178,23 @@ export function ExportDialog({ onClose }: { onClose: () => void }): React.JSX.El
                 {silenceNote && <p className="mt-1 text-xs text-gold-500">{silenceNote}</p>}
               </div>
             )}
+            {hasCaptions && (
+              <label className="mb-4 flex items-start gap-2 rounded-lg bg-ink-800 p-3 text-sm">
+                <input
+                  type="checkbox"
+                  className="mt-1"
+                  checked={withSrt}
+                  onChange={(e) => {
+                    setWithSrt(e.target.checked)
+                    localStorage.setItem('recast.export.srt', e.target.checked ? '1' : '0')
+                  }}
+                />
+                <span>
+                  ملف ترجمة SRT بجانب الفيديو
+                  <span className="block text-xs text-ink-400">نص الكابشن بتوقيته، لرفعه مع الفيديو على يوتيوب أو فيسبوك.</span>
+                </span>
+              </label>
+            )}
             <div className="mb-6 rounded-lg bg-ink-800 p-3 text-xs text-ink-300">
               <div className="flex justify-between">
                 <span>المقاس</span>
@@ -173,10 +210,26 @@ export function ExportDialog({ onClose }: { onClose: () => void }): React.JSX.El
                 <span>المدة</span>
                 <span className="num">
                   {edit.outDuration < spanLen - 0.05
-                    ? `${formatTime(edit.outDuration)} (بدل ${formatTime(spanLen)})`
-                    : formatTime(edit.outDuration)}
+                    ? `${formatTime(program.total)} (بدل ${formatTime(spanLen + cardsLen)})`
+                    : formatTime(program.total)}
                 </span>
               </div>
+              {cardsLen > 0 && (
+                <div className="flex justify-between">
+                  <span>البداية والنهاية</span>
+                  <span>
+                    {program.intro > 0 && <>مقدمة <span className="num">{program.intro}</span> ث</>}
+                    {program.intro > 0 && program.outro > 0 && ' · '}
+                    {program.outro > 0 && <>خاتمة <span className="num">{program.outro}</span> ث</>}
+                  </span>
+                </div>
+              )}
+              {project.music && (
+                <div className="flex justify-between">
+                  <span>موسيقى</span>
+                  <span className="max-w-[60%] truncate">{project.music.name}</span>
+                </div>
+              )}
             </div>
             <div className="flex gap-2">
               <button
@@ -218,6 +271,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }): React.JSX.El
               الفيديو جاهز ✓ — <span className="num">{phase.r.width}×{phase.r.height}</span> في{' '}
               <span className="num">{formatTime(phase.r.seconds)}</span>
               {phase.r.audioCodec ? ` · صوت ${phase.r.audioCodec}` : ' · بلا صوت'}
+              {srtPath && <div className="mt-1 text-xs">وملف الترجمة SRT بجانبه ✓</div>}
             </div>
             {phase.r.warnings.map((w) => (
               <p key={w} className="mb-2 text-xs text-gold-500">

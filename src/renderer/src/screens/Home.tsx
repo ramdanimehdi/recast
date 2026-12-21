@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { UpdateBanner } from '@/components/UpdateBanner'
 import { BUILTIN_STYLES } from '@shared/styles'
 import { CAMERA_SHAPES } from '@shared/camera'
 import { CAMERA_PRESETS } from '@shared/backgrounds'
@@ -19,6 +20,7 @@ interface Prefs {
   cameraPreset?: string
   fps?: 30 | 60
   styleId?: string
+  systemAudio?: boolean
 }
 const loadPrefs = (): Prefs => {
   try {
@@ -86,6 +88,8 @@ export function Home(): React.JSX.Element {
     }
   }, [])
 
+  const refreshSessions = useCallback(async () => setSessions(await window.recast.sessions.list()), [])
+
   const refreshAll = useCallback(async () => {
     setInfo(await window.recast.info())
     setPerms(await window.recast.permissions())
@@ -121,6 +125,7 @@ export function Home(): React.JSX.Element {
   const cameraPreset = prefs.cameraPreset ?? 'studio'
   const fps = prefs.fps ?? 60
   const styleId = prefs.styleId ?? BUILTIN_STYLES[0].id
+  const systemAudio = prefs.systemAudio ?? false
 
   const record = useCallback(() => {
     if (!selectedSource) return
@@ -133,9 +138,10 @@ export function Home(): React.JSX.Element {
       cameraBackground,
       cameraPreset,
       fps,
-      styleId
+      styleId,
+      systemAudio
     })
-  }, [selectedSource, micId, cameraId, cameraShape, cameraBackground, cameraPreset, fps, styleId])
+  }, [selectedSource, micId, cameraId, cameraShape, cameraBackground, cameraPreset, fps, styleId, systemAudio])
 
   const recordRef = useRef(record)
   recordRef.current = record
@@ -190,6 +196,7 @@ export function Home(): React.JSX.Element {
       <div className="flex min-h-0 flex-1 gap-6 overflow-auto p-6">
         {/* ── setup ── */}
         <main className="flex min-w-0 flex-1 flex-col gap-5">
+          <UpdateBanner />
           {missing && missing.length > 0 && (
             <section className="rounded-2xl border border-gold-500/30 bg-gold-500/5 p-5">
               <h2 className="mb-1 text-base font-bold text-gold-500">قبل أول تسجيل: الأذونات المطلوبة على Mac</h2>
@@ -292,6 +299,21 @@ export function Home(): React.JSX.Element {
                   </option>
                 ))}
               </select>
+              <label className="-mt-2 mb-4 flex cursor-pointer items-start gap-2 rounded-lg bg-ink-800 px-3 py-2 text-sm">
+                <input
+                  type="checkbox"
+                  className="mt-1"
+                  checked={systemAudio}
+                  onChange={(e) => update({ systemAudio: e.target.checked })}
+                />
+                <span>
+                  تسجيل صوت الجهاز
+                  <span className="block text-xs text-ink-400">
+                    صوت الفيديوهات والمكالمات على شاشتك، في مسار منفصل تضبط مستواه في المحرر.
+                    {info?.platform === 'darwin' ? ' يحتاج macOS 13 أو أحدث.' : ''}
+                  </span>
+                </span>
+              </label>
               <label className="mb-1 block text-xs text-ink-400">الكاميرا</label>
               <select
                 className="mb-2 w-full rounded-lg bg-ink-800 px-3 py-2 text-sm outline-none ring-ember-500 focus:ring-1"
@@ -439,41 +461,131 @@ export function Home(): React.JSX.Element {
             <div className="rounded-xl bg-ink-850 p-4 text-sm text-ink-400">لا توجد تسجيلات بعد. أول فيديو على بعد ضغطة.</div>
           )}
           {sessions.map((s) => (
-            <div key={s.id} className="rounded-xl bg-ink-850 p-3">
-              <div className="mb-1 truncate text-sm font-medium">{s.name}</div>
-              <div className="mb-2 flex items-center gap-2 text-xs text-ink-400">
-                <span className="num">{formatTime(s.duration)}</span>
-                <StatusBadge status={s.status} />
-              </div>
-              <div className="flex gap-2">
-                {s.status === 'ready' && (
-                  <button
-                    className="rounded-lg bg-ink-700 px-3 py-1 text-xs hover:bg-ink-600"
-                    onClick={() => (window.location.hash = `/editor/${encodeURIComponent(s.id)}`)}
-                  >
-                    فتح في المحرر
-                  </button>
-                )}
-                {(s.status === 'interrupted' || s.status === 'failed') && (
-                  <button
-                    disabled={recovering === s.id}
-                    className="rounded-lg bg-gold-500/20 px-3 py-1 text-xs text-gold-500 hover:bg-gold-500/30"
-                    onClick={() => void recover(s.id)}
-                  >
-                    {recovering === s.id ? 'جارٍ الاسترجاع…' : 'استرجاع التسجيل'}
-                  </button>
-                )}
-                <button
-                  className="rounded-lg px-2 py-1 text-xs text-ink-400 hover:text-ink-200"
-                  onClick={() => void window.recast.sessions.reveal(s.id)}
-                >
-                  المجلد
-                </button>
-              </div>
-            </div>
+            <SessionCard key={s.id} s={s} recovering={recovering === s.id} onRecover={() => void recover(s.id)} onChanged={refreshSessions} />
           ))}
         </aside>
       </div>
+    </div>
+  )
+}
+
+/** One recording in the list: open, recover, rename, reveal, move to the Trash. */
+function SessionCard({
+  s,
+  recovering,
+  onRecover,
+  onChanged
+}: {
+  s: SessionSummary
+  recovering: boolean
+  onRecover: () => void
+  onChanged: () => Promise<void>
+}): React.JSX.Element {
+  const [editing, setEditing] = useState(false)
+  const [name, setName] = useState(s.name)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const save = async (): Promise<void> => {
+    setEditing(false)
+    if (name.trim() === s.name || !name.trim()) return setName(s.name)
+    try {
+      await window.recast.sessions.rename(s.id, name)
+      await onChanged()
+    } catch (err) {
+      setError(String(err))
+      setName(s.name)
+    }
+  }
+  const trash = async (): Promise<void> => {
+    try {
+      await window.recast.sessions.trash(s.id)
+      await onChanged()
+    } catch (err) {
+      setError(String(err))
+      setConfirmDelete(false)
+    }
+  }
+
+  return (
+    <div className="group rounded-xl bg-ink-850 p-3">
+      {editing ? (
+        <input
+          autoFocus
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          onBlur={() => void save()}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') void save()
+            if (e.key === 'Escape') {
+              setName(s.name)
+              setEditing(false)
+            }
+          }}
+          className="mb-1 w-full rounded-md bg-ink-800 px-2 py-1 text-sm outline-none ring-1 ring-ember-500"
+        />
+      ) : (
+        <button
+          title="اضغط لإعادة التسمية"
+          onClick={() => setEditing(true)}
+          className="mb-1 block w-full truncate text-right text-sm font-medium hover:text-ember-400"
+        >
+          {s.name}
+        </button>
+      )}
+      <div className="mb-2 flex items-center gap-2 text-xs text-ink-400">
+        <span className="num">{formatTime(s.duration)}</span>
+        <StatusBadge status={s.status} />
+      </div>
+      {confirmDelete ? (
+        <div className="rounded-lg bg-red-500/10 p-2 text-xs text-red-200">
+          <p className="mb-2">نقل هذا التسجيل إلى سلة المهملات؟ يمكنك استرجاعه منها لاحقاً.</p>
+          <div className="flex gap-2">
+            <button className="rounded-md bg-red-500/80 px-3 py-1 text-white hover:bg-red-500" onClick={() => void trash()}>
+              نقل إلى السلة
+            </button>
+            <button className="rounded-md px-2 py-1 hover:text-white" onClick={() => setConfirmDelete(false)}>
+              إلغاء
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex items-center gap-2">
+          {s.status === 'ready' && (
+            <button
+              className="rounded-lg bg-ink-700 px-3 py-1 text-xs hover:bg-ink-600"
+              onClick={() => (window.location.hash = `/editor/${encodeURIComponent(s.id)}`)}
+            >
+              فتح في المحرر
+            </button>
+          )}
+          {(s.status === 'interrupted' || s.status === 'failed') && (
+            <button
+              disabled={recovering}
+              className="rounded-lg bg-gold-500/20 px-3 py-1 text-xs text-gold-500 hover:bg-gold-500/30"
+              onClick={onRecover}
+            >
+              {recovering ? 'جارٍ الاسترجاع…' : 'استرجاع التسجيل'}
+            </button>
+          )}
+          <button
+            className="rounded-lg px-2 py-1 text-xs text-ink-400 hover:text-ink-200"
+            onClick={() => void window.recast.sessions.reveal(s.id)}
+          >
+            المجلد
+          </button>
+          {s.status !== 'recording' && s.status !== 'processing' && (
+            <button
+              title="حذف"
+              className="ms-auto rounded-lg px-2 py-1 text-xs text-ink-500 opacity-0 transition hover:text-red-300 group-hover:opacity-100"
+              onClick={() => setConfirmDelete(true)}
+            >
+              حذف
+            </button>
+          )}
+        </div>
+      )}
+      {error && <p className="mt-2 text-xs text-red-300">{error}</p>}
     </div>
   )
 }

@@ -203,7 +203,7 @@ async function run(say: (s: string) => void): Promise<boolean> {
     await sleep(200)
     const m = pm.update(v, v.videoWidth, v.videoHeight, 0.5, 0.35, false)
     probe.stop()
-    check(m.width > 0 && m.height > 0, `segmentation mask produced (${m.width}x${m.height}, coverage ${pm.coverage().toFixed(2)})`)
+    check(m.canvas.width > 0 && m.canvas.height > 0, `segmentation mask produced (${m.canvas.width}x${m.canvas.height}, coverage ${pm.coverage().toFixed(2)})`)
   } catch (err) {
     check(false, `segmentation engine: ${String(err)}`)
   }

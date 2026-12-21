@@ -1,12 +1,14 @@
 import { useEffect, useRef } from 'react'
 import { ALL_FORMATS, Input, UrlSource, VideoSampleSink } from 'mediabunny'
-import { paintPreset } from '@/engine/backgrounds'
-import { loadSegmenter, PersonMask } from '@/engine/segmenter'
+import { getStyle } from '@shared/styles'
+import { CameraScratch, drawIsolatedFill, maskRegion } from '@/engine/cameraLayer'
+import { loadSegmenter, PersonMask, segProfile } from '@/engine/segmenter'
 import { mediaUrl } from '@/lib/media'
 
 /**
- * Dev tool (RECAST_SEGTEST=<sessionId>): renders frames of a real camera clip with the previous
- * isolation pipeline (left) and the current one (right) on the studio background, into one PNG.
+ * Dev tool (RECAST_SEGTEST=<sessionId>): renders frames of a real camera clip through the isolation
+ * pipeline, on the studio background (left) and on flat green (right), into one PNG.
+ * RECAST_SILTEST_RANGE="8.3,16.7" picks the times in seconds.
  */
 export function SegTest({ sessionId }: { sessionId: string }): React.JSX.Element {
   const ran = useRef(false)
@@ -34,58 +36,69 @@ async function run(sessionId: string, log: string[]): Promise<void> {
   const track = (await input.getPrimaryVideoTrack())!
   const dur = await input.computeDuration()
   const sink = new VideoSampleSink(track)
-  const before = new PersonMask(await loadSegmenter('fast'), { refine: false })
-  const after = new PersonMask(await loadSegmenter('multiclass'), { refine: true })
-  const times = [0.25, 0.5, 0.75].map((k) => k * dur)
+  const pm = new PersonMask(await loadSegmenter('multiclass'), { refine: true })
+  const opts = await window.recast.debug.siltestOpts()
+  const times = (opts.range ? opts.range.split(',').map(Number) : [0.25, 0.5, 0.75].map((k) => k * dur)).filter((t) => t < dur)
 
   const canvas = new OffscreenCanvas(CELL_W * 2 + 30, (CELL_H + 10) * times.length)
   const ctx = canvas.getContext('2d')!
   ctx.fillStyle = '#111'
   ctx.fillRect(0, 0, canvas.width, canvas.height)
+  const scratch = new CameraScratch()
+  const style = getStyle('expert-journey')
 
   for (let row = 0; row < times.length; row++) {
     // warm the temporal smoothing with the few frames before the sample
+    pm.reset()
     let frame = null
+    let ms = 0
+    let n = 0
     for await (const s of sink.samples(Math.max(0, times[row] - 0.3), times[row] + 0.001)) {
       frame?.close()
       frame = s
-      const src = s.toCanvasImageSource()
-      before.update(src, s.displayWidth, s.displayHeight, 0.5, 0.6, true)
-      after.update(src, s.displayWidth, s.displayHeight, 0.5, 0.2, true)
+      const t0 = performance.now()
+      pm.update(s.toCanvasImageSource(), s.displayWidth, s.displayHeight, 0.5, 0.2, true, maskRegion(s.displayWidth, s.displayHeight))
+      ms += performance.now() - t0
+      n++
     }
     if (!frame) continue
     const src = frame.toCanvasImageSource()
     const fw = frame.displayWidth
     const fh = frame.displayHeight
-    const t0 = performance.now()
-    const mAfter = after.update(src, fw, fh, 0.5, 0.2, true)
-    const ms = performance.now() - t0
-    const mBefore = before.update(src, fw, fh, 0.5, 0.6, true)
-    log.push(`t=${times[row].toFixed(1)}s new pipeline ${ms.toFixed(1)} ms/frame`)
+    const mask = pm.update(src, fw, fh, 0.5, 0.2, false, maskRegion(fw, fh))
+    log.push(`t=${times[row].toFixed(1)}s ${(ms / Math.max(1, n)).toFixed(1)} ms/frame, coverage ${pm.coverage().toFixed(2)}`)
 
-    // portrait crop of the frame, centred
-    const cw = fh * (CELL_W / CELL_H)
-    const cx = (fw - cw) / 2
-    for (const [col, mask, blur] of [
-      [0, mBefore, 0.35 * CELL_H * 0.012],
-      [1, mAfter, Math.max(0.3, 0.2 * CELL_H * 0.004)]
-    ] as const) {
-      const x = col * (CELL_W + 30)
-      const y = row * (CELL_H + 10)
-      paintPreset(ctx, 'studio', { x, y, w: CELL_W, h: CELL_H })
-      const person = new OffscreenCanvas(CELL_W, CELL_H)
-      const p = person.getContext('2d')!
-      p.drawImage(src, cx, 0, cw, fh, 0, 0, CELL_W, CELL_H)
-      p.globalCompositeOperation = 'destination-in'
-      p.filter = `blur(${blur}px)`
-      const kx = mask.width / fw
-      const ky = mask.height / fh
-      p.drawImage(mask, cx * kx, 0, cw * kx, fh * ky, 0, 0, CELL_W, CELL_H)
-      ctx.drawImage(person, x, y)
-    }
+    // left: on the studio background, as the coach sees it; right: on flat green, which shows any fringe
+    const y = row * (CELL_H + 10)
+    drawIsolatedFill(
+      ctx,
+      { x: 0, y, w: CELL_W, h: CELL_H },
+      style,
+      { background: 'preset', presetId: 'studio', mirror: false, softness: 0.2 },
+      { source: src, width: fw, height: fh },
+      mask,
+      scratch
+    )
+    const x = CELL_W + 30
+    ctx.fillStyle = '#19c37d'
+    ctx.fillRect(x, y, CELL_W, CELL_H)
+    drawIsolatedFill(
+      ctx,
+      { x, y, w: CELL_W, h: CELL_H },
+      style,
+      { background: 'preset', presetId: 'studio', mirror: false, softness: 0.2 },
+      { source: src, width: fw, height: fh },
+      mask,
+      scratch,
+      false
+    )
     frame.close()
   }
   input.dispose()
+  log.push(
+    'stages ms/frame: ' +
+      (['seg', 'read0', 'read1', 'draw', 'model', 'clean', 'coeff', 'guide', 'apply', 'put'] as const).map((k) => `${k} ${(segProfile[k] / Math.max(1, segProfile.n)).toFixed(1)}`).join(', ')
+  )
 
   const png = new Uint8Array(await (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer())
   const out = await window.recast.debug.segtestOut()

@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { MouseTrack, Project } from '@shared/types'
 
-export type InspectorTab = 'zoom' | 'camera' | 'silence' | 'captions' | 'style'
+export type InspectorTab = 'zoom' | 'camera' | 'silence' | 'captions' | 'audio' | 'cards' | 'style'
 
 interface EditorState {
   project: Project | null

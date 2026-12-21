@@ -13,27 +13,31 @@ import { silenceSettings } from '@/engine/silence'
 import { clearSilences, detectAndApplySilences, setSilenceEnabled } from '@/lib/silenceActions'
 import type { SilenceSettings } from '@shared/types'
 
+import { AudioPanel } from './AudioPanel'
 import { CaptionPanel } from './CaptionPanel'
+import { CardsPanel } from './CardsPanel'
 
 export function Inspector(): React.JSX.Element {
   const tab = useEditor((s) => s.inspectorTab)
   const setTab = useEditor.getState().setInspectorTab
   return (
     <aside className="flex w-[300px] shrink-0 flex-col overflow-hidden rounded-2xl bg-ink-850">
-      <div className="flex gap-1 border-b border-white/5 p-2">
+      <div className="grid grid-cols-4 gap-1 border-b border-white/5 p-2">
         {(
           [
             ['zoom', 'التكبير'],
             ['camera', 'الكاميرا'],
             ['silence', 'السكتات'],
             ['captions', 'الكتابة'],
+            ['audio', 'الصوت'],
+            ['cards', 'البداية والنهاية'],
             ['style', 'التصميم']
           ] as const
         ).map(([k, label]) => (
           <button
             key={k}
             onClick={() => setTab(k)}
-            className={`flex-1 rounded-lg py-2 text-[13px] font-medium transition ${
+            className={`rounded-lg px-1 py-1.5 text-[12.5px] font-medium leading-tight transition ${k === 'cards' ? 'col-span-2' : ''} ${
               tab === k ? 'bg-ink-700 text-white' : 'text-ink-400 hover:text-ink-200'
             }`}
           >
@@ -50,6 +54,10 @@ export function Inspector(): React.JSX.Element {
           <SilencePanel />
         ) : tab === 'captions' ? (
           <CaptionPanel />
+        ) : tab === 'audio' ? (
+          <AudioPanel />
+        ) : tab === 'cards' ? (
+          <CardsPanel />
         ) : (
           <StylePanel />
         )}

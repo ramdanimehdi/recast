@@ -55,12 +55,10 @@ export class NativeScreenCapture {
   }
 
   /** Starts capturing; resolves once the first frame is written (the recording's time zero). */
-  async start(opts: { displayId: string; out: string; fps: number }, onStarted: () => void): Promise<void> {
-    this.proc = spawn(
-      this.helper,
-      ['--display', opts.displayId, '--out', opts.out, '--exclude-pid', String(process.pid), '--fps', String(opts.fps)],
-      { stdio: ['pipe', 'pipe', 'pipe'] }
-    )
+  async start(opts: { displayId: string; out: string; fps: number; systemAudio?: string }, onStarted: () => void): Promise<void> {
+    const args = ['--display', opts.displayId, '--out', opts.out, '--exclude-pid', String(process.pid), '--fps', String(opts.fps)]
+    if (opts.systemAudio) args.push('--system-audio', opts.systemAudio)
+    this.proc = spawn(this.helper, args, { stdio: ['pipe', 'pipe', 'pipe'] })
     this.proc.stderr.on('data', (d) => (this.stderr = (this.stderr + String(d)).slice(-2000)))
     createInterface({ input: this.proc.stdout }).on('line', (line) => {
       try {

@@ -3,6 +3,7 @@ import type { BrandStyle, CameraKeyframe, CameraSettings, CameraShape } from '@s
 import { easeInOutCubic, type Rect } from './camera'
 import { paintPreset } from './backgrounds'
 import { paintBackground, type Ctx } from './compositor'
+import type { MaskFrame } from './segmenter'
 
 /**
  * The coach's camera on top of the composited screen: shape (circle / square / portrait /
@@ -92,13 +93,44 @@ export interface CameraFrame {
 }
 
 /** Cover-crop of the camera frame matching the rect's aspect (the face stays centred). */
-function coverCrop(fw: number, fh: number, aspect: number): Rect {
+export function coverCrop(fw: number, fh: number, aspect: number): Rect {
   if (fw / fh > aspect) {
     const sw = fh * aspect
     return { x: (fw - sw) / 2, y: 0, w: sw, h: fh }
   }
   const sh = fw / aspect
   return { x: 0, y: Math.max(0, (fh - sh) * 0.35), w: fw, h: sh }
+}
+
+/**
+ * The part of a camera frame that any camera shape can show (every shape is between 3:4 and 1:1),
+ * with a small margin. Isolation only looks at this part: on a 16:9 webcam it is the middle
+ * square, so the model sees the coach about twice as large as in the whole frame.
+ */
+export function maskRegion(fw: number, fh: number): Rect {
+  const a = coverCrop(fw, fh, 1)
+  const b = coverCrop(fw, fh, 3 / 4)
+  const mx = fw * 0.03
+  const my = fh * 0.03
+  const x0 = Math.max(0, Math.floor(Math.min(a.x, b.x) - mx))
+  const y0 = Math.max(0, Math.floor(Math.min(a.y, b.y) - my))
+  const x1 = Math.min(fw, Math.ceil(Math.max(a.x + a.w, b.x + b.w) + mx))
+  const y1 = Math.min(fh, Math.ceil(Math.max(a.y + a.h, b.y + b.h) + my))
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+}
+
+/** Cuts the person layer (already drawn on p, pw×ph, showing `crop` of the frame) to the mask. */
+function applyMask(p: OffscreenCanvasRenderingContext2D, mask: MaskFrame, crop: Rect, pw: number, ph: number, softness: number): void {
+  const kx = mask.canvas.width / mask.region.w
+  const ky = mask.canvas.height / mask.region.h
+  // at least half a mask pixel of feathering, so an enlarged mask never shows steps
+  const perMaskPx = ph / Math.max(1, crop.h * ky)
+  const feather = Math.max(0.3, Math.min(2.5, perMaskPx * 0.5), softness * ph * 0.004)
+  p.globalCompositeOperation = 'destination-in'
+  p.filter = `blur(${feather.toFixed(2)}px)`
+  p.imageSmoothingQuality = 'high'
+  p.drawImage(mask.canvas, (crop.x - mask.region.x) * kx, (crop.y - mask.region.y) * ky, crop.w * kx, crop.h * ky, 0, 0, pw, ph)
+  p.filter = 'none'
 }
 
 function roundRectPath(ctx: Ctx, r: Rect, radius: number): void {
@@ -114,7 +146,7 @@ export function drawCameraLayer(
   cam: CameraSettings,
   s: CameraState,
   frame: CameraFrame,
-  mask: OffscreenCanvas | null,
+  mask: MaskFrame | null,
   bgImage: CanvasImageSource | null,
   scratch: CameraScratch
 ): void {
@@ -138,14 +170,7 @@ export function drawCameraLayer(
   }
   p.imageSmoothingQuality = 'high'
   p.drawImage(frame.source, crop.x, crop.y, crop.w, crop.h, 0, 0, pw, ph)
-  if (useMask && mask) {
-    const kx = mask.width / frame.width
-    const ky = mask.height / frame.height
-    p.globalCompositeOperation = 'destination-in'
-    p.filter = `blur(${Math.max(0.3, cam.softness * ph * 0.004)}px)`
-    p.drawImage(mask, crop.x * kx, crop.y * ky, crop.w * kx, crop.h * ky, 0, 0, pw, ph)
-    p.filter = 'none'
-  }
+  if (useMask && mask) applyMask(p, mask, crop, pw, ph, cam.softness)
   p.restore()
 
   ctx.save()
@@ -227,7 +252,7 @@ export function drawIsolatedFill(
   style: BrandStyle,
   cam: Pick<CameraSettings, 'background' | 'presetId' | 'mirror' | 'softness'>,
   frame: CameraFrame,
-  mask: OffscreenCanvas | null,
+  mask: MaskFrame | null,
   scratch: CameraScratch,
   withBackground = true
 ): void {
@@ -243,13 +268,7 @@ export function drawIsolatedFill(
     p.scale(-1, 1)
   }
   p.drawImage(frame.source, crop.x, crop.y, crop.w, crop.h, 0, 0, pw, ph)
-  if (mask) {
-    const kx = mask.width / frame.width
-    const ky = mask.height / frame.height
-    p.globalCompositeOperation = 'destination-in'
-    p.filter = `blur(${Math.max(0.3, cam.softness * ph * 0.004)}px)`
-    p.drawImage(mask, crop.x * kx, crop.y * ky, crop.w * kx, crop.h * ky, 0, 0, pw, ph)
-  }
+  if (mask) applyMask(p, mask, crop, pw, ph, cam.softness)
   p.restore()
   if (mask && withBackground) paintCameraBackground(ctx, r, style, cam, frame, crop, null)
   ctx.drawImage(scratch.person, r.x, r.y, r.w, r.h)

@@ -4,6 +4,7 @@ import { CAPTION_FONTS, CAPTION_TEMPLATES, type CaptionTemplate } from '@shared/
 import { drawCaption, ensureCaptionFonts } from '@/engine/captions'
 import { useEditor } from '@/lib/editorStore'
 import { formatTime } from '@/lib/media'
+import { AutoCaptions } from './AutoCaptions'
 import { addCaption, applyTemplate, deleteCaption, duplicateCaption, updateCaption } from '@/lib/captionActions'
 
 const SWATCHES = ['#ffffff', '#000000', '#ffe600', '#3cff6b', '#e8610a', '#1a7a6e', '#c9a84c', '#ff4fd8', '#7df9ff', '#1a1a2e']
@@ -43,6 +44,7 @@ export function CaptionPanel(): React.JSX.Element {
       <p className="mb-3 text-xs leading-relaxed text-ink-400">
         اختر قالباً فتُضاف الكتابة عند المؤشر، ثم عدّل النص والخط والألوان. تظهر الكتابة في المعاينة وفي الفيديو المصدَّر.
       </p>
+      <AutoCaptions />
       <div className="mb-2 text-xs font-medium text-ink-300">القوالب</div>
       <TemplateGrid onPick={(id) => addCaption(id)} />
       {captions.length > 0 && (

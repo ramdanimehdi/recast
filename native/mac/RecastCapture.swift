@@ -8,6 +8,7 @@
 // Usage:
 //   recast-capture --display <CGDirectDisplayID> --out <file.mov> --exclude-pid <pid>
 //                  [--fps 60] [--bitrate 40000000] [--hide-cursor]
+//                  [--system-audio <file.mov>]   (macOS 13+: the computer's own sound, AAC)
 //   recast-capture --check            (prints permission/availability and exits)
 //
 // stdin commands (one per line): pause | resume | stop
@@ -43,6 +44,7 @@ struct Options {
   var bitrate: Int = 0
   var hideCursor = false
   var check = false
+  var systemAudio = ""
 }
 
 func parseOptions() -> Options {
@@ -56,6 +58,7 @@ func parseOptions() -> Options {
     case "--fps": o.fps = args.next().flatMap { Int($0) } ?? 60
     case "--bitrate": o.bitrate = args.next().flatMap { Int($0) } ?? 0
     case "--hide-cursor": o.hideCursor = true
+    case "--system-audio": o.systemAudio = args.next() ?? ""
     case "--check": o.check = true
     default: break
     }
@@ -69,6 +72,10 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
   var stream: SCStream?
   var writer: AVAssetWriter?
   var input: AVAssetWriterInput?
+  // the computer's sound, in its own file on the same time line as the screen
+  var audioWriter: AVAssetWriter?
+  var audioInput: AVAssetWriterInput?
+  var audioSamples = 0
   var width = 0
   var height = 0
 
@@ -115,16 +122,39 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
     cfg.queueDepth = 8
     cfg.colorSpaceName = CGColorSpace.sRGB
+    var wantsAudio = false
+    if !opts.systemAudio.isEmpty {
+      if #available(macOS 13.0, *) {
+        cfg.capturesAudio = true
+        cfg.excludesCurrentProcessAudio = true
+        cfg.sampleRate = 48000
+        cfg.channelCount = 2
+        wantsAudio = true
+      } else {
+        emit(["event": "warning", "message": "system-audio needs macOS 13"])
+      }
+    }
 
     do {
       try setupWriter()
     } catch {
       fail("writer: \(error.localizedDescription)")
     }
+    if wantsAudio {
+      do {
+        try setupAudioWriter()
+      } catch {
+        wantsAudio = false
+        emit(["event": "warning", "message": "system-audio writer: \(error.localizedDescription)"])
+      }
+    }
 
     let s = SCStream(filter: filter, configuration: cfg, delegate: self)
     do {
       try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+      if wantsAudio, #available(macOS 13.0, *) {
+        try s.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
+      }
       try await s.startCapture()
     } catch {
       fail("capture: \(error.localizedDescription)")
@@ -163,10 +193,59 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     input = i
   }
 
+  func setupAudioWriter() throws {
+    let url = URL(fileURLWithPath: opts.systemAudio)
+    try? FileManager.default.removeItem(at: url)
+    let w = try AVAssetWriter(outputURL: url, fileType: .mov)
+    w.movieFragmentInterval = CMTime(seconds: 2, preferredTimescale: 600)
+    let settings: [String: Any] = [
+      AVFormatIDKey: kAudioFormatMPEG4AAC,
+      AVSampleRateKey: 48000,
+      AVNumberOfChannelsKey: 2,
+      AVEncoderBitRateKey: 192_000
+    ]
+    let i = AVAssetWriterInput(mediaType: .audio, outputSettings: settings)
+    i.expectsMediaDataInRealTime = true
+    guard w.canAdd(i) else { throw NSError(domain: "recast", code: 2, userInfo: [NSLocalizedDescriptionKey: "cannot add audio input"]) }
+    w.add(i)
+    audioWriter = w
+    audioInput = i
+  }
+
+  /** Same buffer, moved earlier by `shift` (every sample keeps its spacing). */
+  func retimed(_ sb: CMSampleBuffer, by shift: CMTime) -> CMSampleBuffer? {
+    var count: CMItemCount = 0
+    CMSampleBufferGetSampleTimingInfoArray(sb, entryCount: 0, arrayToFill: nil, entriesNeededOut: &count)
+    if count <= 0 { return nil }
+    var timing = [CMSampleTimingInfo](repeating: CMSampleTimingInfo(), count: count)
+    CMSampleBufferGetSampleTimingInfoArray(sb, entryCount: count, arrayToFill: &timing, entriesNeededOut: &count)
+    for k in 0..<timing.count {
+      timing[k].presentationTimeStamp = CMTimeSubtract(timing[k].presentationTimeStamp, shift)
+      timing[k].decodeTimeStamp = .invalid
+    }
+    var out: CMSampleBuffer?
+    CMSampleBufferCreateCopyWithNewTiming(allocator: kCFAllocatorDefault, sampleBuffer: sb, sampleTimingEntryCount: count, sampleTimingArray: &timing, sampleBufferOut: &out)
+    return out
+  }
+
+  func appendAudio(_ sb: CMSampleBuffer) {
+    guard let first = firstPTS, !paused, let aw = audioWriter, let ai = audioInput else { return }
+    guard aw.status == .writing, ai.isReadyForMoreMediaData else { return }
+    let pts = CMSampleBufferGetPresentationTimeStamp(sb)
+    let t = CMTimeSubtract(CMTimeSubtract(pts, first), pausedTotal)
+    // sound from before the first screen frame is not part of the recording
+    if CMTimeGetSeconds(t) < 0 { return }
+    if let r = retimed(sb, by: CMTimeSubtract(pts, t)), ai.append(r) { audioSamples += 1 }
+  }
+
   // MARK: SCStreamOutput
 
   func stream(_ stream: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
-    guard type == .screen, !stopping, sb.isValid else { return }
+    guard !stopping, sb.isValid else { return }
+    if type != .screen {
+      appendAudio(sb)
+      return
+    }
     // Skip idle/blank frames: ScreenCaptureKit only sends .complete frames when pixels changed.
     if let attachments = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
        let raw = attachments.first?[.status] as? Int,
@@ -176,19 +255,17 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     guard let writer, let input else { return }
     let pts = CMSampleBufferGetPresentationTimeStamp(sb)
 
-    if paused {
-      if pauseStarted == nil { pauseStarted = pts }
-      return
-    }
-    if let ps = pauseStarted {
-      pausedTotal = CMTimeAdd(pausedTotal, CMTimeSubtract(pts, ps))
-      pauseStarted = nil
-    }
+    // pauses are measured on the host clock (see setPaused), so the sound and a still screen agree
+    if paused { return }
 
     if firstPTS == nil {
       firstPTS = pts
       writer.startWriting()
       writer.startSession(atSourceTime: .zero)
+      if let aw = audioWriter {
+        aw.startWriting()
+        aw.startSession(atSourceTime: .zero)
+      }
       emit(["event": "started", "width": width, "height": height])
     }
     guard writer.status == .writing, input.isReadyForMoreMediaData else { return }
@@ -213,6 +290,15 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
 
   func setPaused(_ p: Bool) {
     queue.async {
+      let now = CMClockGetTime(CMClockGetHostTimeClock())
+      if self.firstPTS != nil {
+        if p && !self.paused {
+          self.pauseStarted = now
+        } else if !p && self.paused, let ps = self.pauseStarted {
+          self.pausedTotal = CMTimeAdd(self.pausedTotal, CMTimeSubtract(now, ps))
+          self.pauseStarted = nil
+        }
+      }
       self.paused = p
       emit(["event": p ? "paused" : "resumed"])
     }
@@ -241,12 +327,21 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
           }
           input.markAsFinished()
           writer.endSession(atSourceTime: end)
-          writer.finishWriting {
+          let group = DispatchGroup()
+          if let aw = self.audioWriter, let ai = self.audioInput, aw.status == .writing {
+            ai.markAsFinished()
+            aw.endSession(atSourceTime: end)
+            group.enter()
+            aw.finishWriting { group.leave() }
+          }
+          group.enter()
+          writer.finishWriting { group.leave() }
+          group.notify(queue: self.queue) {
             if writer.status == .failed {
               emit(["event": "error", "message": "finish: \(writer.error?.localizedDescription ?? "unknown")"])
               exit(1)
             }
-            emit(["event": "stopped", "duration": CMTimeGetSeconds(end), "frames": self.frames])
+            emit(["event": "stopped", "duration": CMTimeGetSeconds(end), "frames": self.frames, "audioSamples": self.audioSamples])
             exit(0)
           }
         }

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { CAMERA_SHAPES } from '@shared/camera'
 import type { BubbleState, CameraShape } from '@shared/types'
 import { getStyle } from '@shared/styles'
-import { CameraScratch, drawIsolatedFill } from '@/engine/cameraLayer'
+import { CameraScratch, drawIsolatedFill, maskRegion } from '@/engine/cameraLayer'
 import { loadSegmenter, PersonMask } from '@/engine/segmenter'
 import { cameraRecorder, getCameraStream, type TrackRecorder } from '@/lib/recorder'
 
@@ -109,7 +109,7 @@ export function CameraBubble(): React.JSX.Element {
             }
             const ctx = c.getContext('2d')!
             ctx.clearRect(0, 0, W, H)
-            const mask = pm.update(v, v.videoWidth, v.videoHeight, 0.5, 0.2, true)
+            const mask = pm.update(v, v.videoWidth, v.videoHeight, 0.5, 0.2, true, maskRegion(v.videoWidth, v.videoHeight))
             drawIsolatedFill(
               ctx,
               { x: 0, y: 0, w: W, h: H },

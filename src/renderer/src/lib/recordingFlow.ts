@@ -6,6 +6,7 @@ import {
   micRecorder,
   PausableClock,
   screenRecorder,
+  systemRecorder,
   type TrackRecorder
 } from './recorder'
 
@@ -66,7 +67,7 @@ export async function startRecording(opts: RecordingOptions, hooks: FlowHooks = 
         camera = s.camera ?? null
       } else {
         if (opts.micDeviceId) mic = await getMicStream(opts.micDeviceId)
-        if (!nativeScreen) screen = await getScreenStream(display, opts.fps)
+        if (!nativeScreen) screen = await getScreenStream(display, opts.fps, !!opts.systemAudio)
       }
     } catch (err) {
       await api.cancel(String(err))
@@ -81,11 +82,18 @@ export async function startRecording(opts: RecordingOptions, hooks: FlowHooks = 
           if (cmd === 'go') {
             // The native helper failed to start: capture the screen here instead.
             if (payload?.screen === 'renderer' && !screen) {
-              screen = await getScreenStream(display, opts.fps)
+              screen = await getScreenStream(display, opts.fps, !!opts.systemAudio)
               streams.push(screen)
             }
             if (screen) {
-              const r = screenRecorder(screen, opts.fps)
+              // the computer's sound goes to its own file; the screen recorder gets the picture only
+              const sound = screen.getAudioTracks()
+              if (sound.length) {
+                const r = systemRecorder(new MediaStream(sound))
+                recorders.push(r)
+                r.start(() => void api.trackStarted('system'))
+              }
+              const r = screenRecorder(sound.length ? new MediaStream(screen.getVideoTracks()) : screen, opts.fps)
               recorders.push(r)
               console.info('[recast] capture settings', screen.getVideoTracks()[0]?.getSettings())
               screen.getVideoTracks()[0]?.addEventListener('ended', () => void api.stop())

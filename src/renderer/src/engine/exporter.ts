@@ -19,9 +19,11 @@ import type { MouseTrack, Project } from '@shared/types'
 import { buildFocusTrack, viewportAt } from './camera'
 import { computeLayout, drawComposite, frameAspectFor, outputSize } from './compositor'
 import { mediaUrl } from '@/lib/media'
-import { CameraScratch, cameraStateAt, drawCameraLayer, needsMask } from './cameraLayer'
+import { CameraScratch, cameraStateAt, drawCameraLayer, maskRegion, needsMask } from './cameraLayer'
 import { loadSegmenter, PersonMask } from './segmenter'
-import { EditTimeline, exportCuts } from './silence'
+import { AudioMixer, MIX_RATE, softLimit, toStereo, TrackReader, type MixMusic, type MixVoice, type PcmSource } from './audioMix'
+import { drawTitleCard, ensureCardFonts } from './cards'
+import { Program } from './program'
 import { drawCaptions, ensureCaptionFonts } from './captions'
 
 export interface ExportProgress {
@@ -88,29 +90,46 @@ export async function exportProject(
   if (!videoTrack) throw new Error('لا يوجد مسار فيديو في التسجيل')
   const sink = new VideoSampleSink(videoTrack)
   const duration = project.duration
-  // removed pauses (and what lies outside the chosen range): output time → recording time
-  const edit = new EditTimeline(exportCuts(project, !!opts.onlyRange), duration)
+  // intro card, kept parts of the recording (pauses and what lies outside the chosen part
+  // removed), outro card: output time → what plays
+  const program = new Program(project, !!opts.onlyRange)
+  const edit = program.edit
   // decoding starts where the export starts, not at the beginning of the recording
   const t0 = edit.kept[0].start
 
-  // ── audio (separate mic file) ──
-  let micInput: Input | null = null
-  let audioSink: AudioBufferSink | null = null
-  let audioCodec: string | null = null
-  if (project.media.mic) {
-    micInput = new Input({ formats: ALL_FORMATS, source: new UrlSource(mediaUrl(project.id, project.media.mic)) })
-    const at = await micInput.getPrimaryAudioTrack()
-    if (at) {
-      const channels = await at.getNumberOfChannels()
-      const sampleRate = await at.getSampleRate()
-      audioCodec = await getFirstEncodableAudioCodec(['aac', 'opus'], { numberOfChannels: channels, sampleRate })
-      if (audioCodec) {
-        audioSink = new AudioBufferSink(at)
-        if (audioCodec !== 'aac') warnings.push('ترميز AAC غير متاح، تم استخدام Opus للصوت')
-      } else {
-        warnings.push('لا يمكن ترميز الصوت على هذا الجهاز — تم التصدير بلا صوت')
-      }
+  // ── sound: microphone, computer sound, music ──
+  const opened: { close(): Promise<void> }[] = []
+  const voices: MixVoice[] = []
+  const addVoice = async (file: string | null | undefined, offset: number, gain: number, sidechain: boolean, label: string): Promise<void> => {
+    if (!file || gain <= 0) return
+    try {
+      const src = await trackPcm(mediaUrl(project.id, file), Math.max(0, t0 - offset))
+      if (!src) return
+      const reader = new TrackReader(src)
+      opened.push(reader)
+      voices.push({ reader, offset, gain, sidechain })
+    } catch (err) {
+      console.error(err)
+      warnings.push(`تعذر قراءة ${label}، صُدّر الفيديو بدونه`)
     }
+  }
+  await addVoice(project.media.mic, project.media.micOffset ?? 0, project.mix?.mic ?? 1, true, 'صوت الميكروفون')
+  await addVoice(project.media.system, project.media.systemOffset ?? 0, project.mix?.system ?? 1, false, 'صوت الجهاز')
+  let music: MixMusic | null = null
+  if (project.music && project.music.volume > 0) {
+    try {
+      music = { ...(await decodeMusic(mediaUrl(project.id, project.music.file))), volume: project.music.volume, duck: project.music.duck, loop: project.music.loop }
+    } catch (err) {
+      console.error(err)
+      warnings.push('تعذر قراءة ملف الموسيقى، صُدّر الفيديو بدونها')
+    }
+  }
+  const mixer = new AudioMixer(program, voices, music)
+  let audioCodec: string | null = null
+  if (mixer.hasSound) {
+    audioCodec = await getFirstEncodableAudioCodec(['aac', 'opus'], { numberOfChannels: 2, sampleRate: MIX_RATE })
+    if (!audioCodec) warnings.push('لا يمكن ترميز الصوت على هذا الجهاز — تم التصدير بلا صوت')
+    else if (audioCodec !== 'aac') warnings.push('ترميز AAC غير متاح، تم استخدام Opus للصوت')
   }
 
   // ── output ──
@@ -147,7 +166,7 @@ export async function exportProject(
   })
   output.addVideoTrack(videoSource, { frameRate: fps })
   let audioSource: AudioBufferSource | null = null
-  if (audioSink && audioCodec) {
+  if (audioCodec) {
     audioSource = new AudioBufferSource({ codec: audioCodec as 'aac' | 'opus', quality: new Quality(192_000) })
     output.addAudioTrack(audioSource)
   }
@@ -158,72 +177,42 @@ export async function exportProject(
   const focus = buildFocusTrack(mouse, project.zooms, duration, srcW, srcH, frameAspect)
   const layout = computeLayout(W, H, project.aspect, project.style, srcW, srcH)
 
-  const totalFrames = Math.max(1, Math.round(edit.outDuration * fps))
+  const totalFrames = Math.max(1, Math.round(program.total * fps))
   const samples = sink.samples(t0, Infinity)
   let current: VideoSample | null = null
   let next: VideoSample | null = (await samples.next()).value ?? null
-  const micOffset = project.media.micOffset ?? 0
-  const audioIter = audioSink ? audioSink.buffers(Math.max(0, t0 - micOffset), Infinity) : null
-  let audioDone = !audioIter
 
-  // Audio is placed by output sample position: gaps (mic started late) become silence, overlaps
-  // (mic started early) are trimmed, and only the kept parts of the recording are written, with a
-  // few-ms fade at every cut so there is no click.
-  const FADE = 0.008
-  let written = 0 // output samples already written
-  let ki = 0 // first kept range that may still receive audio
-  const writeAudio = async (buf: AudioBuffer, srcStart: number): Promise<void> => {
-    const sr = buf.sampleRate
-    const srcEnd = srcStart + buf.length / sr
-    while (ki < edit.kept.length && edit.kept[ki].end <= srcStart) ki++
-    for (let k = ki; k < edit.kept.length && edit.kept[k].start < srcEnd; k++) {
-      const r = edit.kept[k]
-      const a = Math.max(r.start, srcStart)
-      const b = Math.min(r.end, srcEnd)
-      if (b <= a) continue
-      const outPos = Math.round((edit.outStart[k] + (a - r.start)) * sr)
-      if (outPos > written) {
-        await audioSource!.add(silence(buf, (outPos - written) / sr))
-        written = outPos
-      }
-      let i0 = Math.round((a - srcStart) * sr) + Math.max(0, written - outPos)
-      const i1 = Math.min(buf.length, Math.round((b - srcStart) * sr))
-      if (i1 <= i0) continue
-      i0 = Math.max(0, i0)
-      const piece = new AudioBuffer({ length: i1 - i0, numberOfChannels: buf.numberOfChannels, sampleRate: sr })
-      const fadeIn = r.start > 0
-      const fadeOut = r.end < duration
-      for (let c = 0; c < buf.numberOfChannels; c++) {
-        const data = buf.getChannelData(c).slice(i0, i1)
-        if (edit.hasCuts && (fadeIn || fadeOut)) {
-          for (let i = 0; i < data.length; i++) {
-            const ts = srcStart + (i0 + i) / sr
-            let g = 1
-            if (fadeIn && ts - r.start < FADE) g = Math.min(g, (ts - r.start) / FADE)
-            if (fadeOut && r.end - ts < FADE) g = Math.min(g, (r.end - ts) / FADE)
-            if (g < 1) data[i] *= Math.max(0, g)
-          }
-        }
-        piece.copyToChannel(data, c)
-      }
-      await audioSource!.add(piece)
-      written += i1 - i0
-    }
-  }
-  /** Writes the mic audio up to recording time `until`. */
+  /** Encodes the mixed sound up to output time `until` (seconds). */
   const pumpAudio = async (until: number): Promise<void> => {
-    if (!audioIter || !audioSource) return
-    while (!audioDone) {
-      const r = await audioIter.next()
-      if (r.done) {
-        audioDone = true
-        break
+    if (!audioSource) return
+    const target = Math.min(mixer.totalFrames, Math.round(until * MIX_RATE))
+    while (mixer.produced < target) {
+      const block = await mixer.next(Math.min(8192, target - mixer.produced))
+      if (!block) break
+      const buf = new AudioBuffer({ length: block[0].length, numberOfChannels: 2, sampleRate: MIX_RATE })
+      for (let c = 0; c < 2; c++) {
+        softLimit(block[c])
+        buf.copyToChannel(block[c] as Float32Array<ArrayBuffer>, c)
       }
-      const srcStart = r.value.timestamp + micOffset
-      await writeAudio(r.value.buffer, srcStart)
-      if (srcStart >= until) break
+      await audioSource.add(buf)
     }
   }
+
+  // ── title cards ──
+  const cards = project.cards
+  let logo: ImageBitmap | null = null
+  if ((program.intro > 0 || program.outro > 0) && cards?.logo) {
+    try {
+      // an <img> may read data: URLs (img-src); fetch may not (connect-src)
+      const img = new Image()
+      img.src = cards.logo
+      await img.decode()
+      logo = await createImageBitmap(img)
+    } catch {
+      warnings.push('تعذر قراءة الشعار')
+    }
+  }
+  if (program.intro > 0 || program.outro > 0) await ensureCardFonts()
 
   // ── camera ──
   const cam = project.camera && project.camera.enabled ? project.camera : null
@@ -262,13 +251,30 @@ export async function exportProject(
   await ensureCaptionFonts(project.captions)
 
   let lastReport = 0
+  const reportProgress = (i: number): void => {
+    const now = performance.now()
+    if (now - lastReport > 150 || i === totalFrames - 1) {
+      lastReport = now
+      const elapsed = (now - startedAt) / 1000
+      onProgress({ frame: i + 1, totalFrames, progress: (i + 1) / totalFrames, fps: (i + 1) / Math.max(elapsed, 0.001) })
+    }
+  }
   let prevT = 0
   try {
     for (let i = 0; i < totalFrames; i++) {
       if (signal?.aborted) throw new ExportCancelled()
       if (writeError) throw writeError
       const tOut = i / fps
-      const t = edit.toSource(tOut)
+      const part = program.at(tOut)
+      if (part.kind !== 'main') {
+        const card = part.kind === 'intro' ? cards!.intro : cards!.outro
+        drawTitleCard(ctx, card, project.style, logo, W, H, part.local, part.length)
+        await videoSource.add(tOut, 1 / fps)
+        await pumpAudio(tOut + 1)
+        reportProgress(i)
+        continue
+      }
+      const t = part.source
       // a cut: the camera mask must not blend frames from both sides of it
       if (t - prevT > 1.5 / fps) personMask?.reset()
       prevT = t
@@ -301,7 +307,7 @@ export async function exportProject(
           const srcImg = frame.toCanvasImageSource()
           const mask =
             personMask && needsMask(cam, st)
-              ? personMask.update(srcImg, frame.displayWidth, frame.displayHeight, cam.sensitivity, cam.softness, true)
+              ? personMask.update(srcImg, frame.displayWidth, frame.displayHeight, cam.sensitivity, cam.softness, true, maskRegion(frame.displayWidth, frame.displayHeight))
               : null
           drawCameraLayer(
             ctx,
@@ -319,14 +325,8 @@ export async function exportProject(
       }
       drawCaptions(ctx, project.captions, W, H, t)
       await videoSource.add(tOut, 1 / fps)
-      await pumpAudio(t + 1)
-
-      const now = performance.now()
-      if (now - lastReport > 150 || i === totalFrames - 1) {
-        lastReport = now
-        const elapsed = (now - startedAt) / 1000
-        onProgress({ frame: i + 1, totalFrames, progress: (i + 1) / totalFrames, fps: (i + 1) / Math.max(elapsed, 0.001) })
-      }
+      await pumpAudio(tOut + 1)
+      reportProgress(i)
     }
     await pumpAudio(Infinity)
     current?.close()
@@ -335,7 +335,6 @@ export async function exportProject(
     camNext?.close()
     await camIter?.return?.(undefined)
     await samples.return?.(undefined)
-    await audioIter?.return?.(undefined)
     await output.finalize()
   } catch (err) {
     current?.close()
@@ -347,7 +346,7 @@ export async function exportProject(
   } finally {
     await window.recast.exporter.close(fileId)
     input.dispose()
-    micInput?.dispose()
+    for (const o of opened) await o.close().catch(() => undefined)
     camInput?.dispose()
   }
 
@@ -362,10 +361,37 @@ export async function exportProject(
   }
 }
 
-function silence(like: AudioBuffer, seconds: number): AudioBuffer {
-  return new AudioBuffer({
-    length: Math.max(1, Math.round(seconds * like.sampleRate)),
-    numberOfChannels: like.numberOfChannels,
-    sampleRate: like.sampleRate
-  })
+/** A recorded track decoded from `startSec` on, as stereo at MIX_RATE. */
+async function trackPcm(url: string, startSec: number): Promise<PcmSource | null> {
+  const input = new Input({ formats: ALL_FORMATS, source: new UrlSource(url) })
+  const at = await input.getPrimaryAudioTrack()
+  if (!at) {
+    input.dispose()
+    return null
+  }
+  const it = new AudioBufferSink(at).buffers(startSec, Infinity)
+  return {
+    async next() {
+      const r = await it.next()
+      if (r.done) return null
+      const b = r.value.buffer
+      const chans: Float32Array[] = []
+      for (let c = 0; c < Math.min(2, b.numberOfChannels); c++) chans.push(b.getChannelData(c))
+      return { start: Math.round(r.value.timestamp * MIX_RATE), ch: toStereo(chans, b.sampleRate) }
+    },
+    async close() {
+      await it.return?.(undefined)
+      input.dispose()
+    }
+  }
+}
+
+/** The whole music file, resampled to MIX_RATE by the browser's own decoder (MP3, AAC, WAV…). */
+async function decodeMusic(url: string): Promise<Pick<MixMusic, 'ch'>> {
+  const bytes = await (await fetch(url)).arrayBuffer()
+  const ctx = new OfflineAudioContext(2, 1, MIX_RATE)
+  const buf = await ctx.decodeAudioData(bytes)
+  const chans: Float32Array[] = []
+  for (let c = 0; c < Math.min(2, buf.numberOfChannels); c++) chans.push(buf.getChannelData(c))
+  return { ch: toStereo(chans, buf.sampleRate) }
 }

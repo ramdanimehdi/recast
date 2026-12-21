@@ -28,7 +28,10 @@ export async function remux(srcPath: string, dstBase: string): Promise<RemuxResu
   try {
     const video = await input.getPrimaryVideoTrack()
     const videoCodec = video ? await video.getCodec() : null
-    const useMp4 = videoCodec === 'avc' || videoCodec === 'hevc'
+    const audio = video ? null : await input.getPrimaryAudioTrack()
+    const audioCodec = audio ? await audio.getCodec() : null
+    // MP4 for H.264 / HEVC video and for AAC sound (the Mac's computer-sound track); WebM otherwise
+    const useMp4 = videoCodec === 'avc' || videoCodec === 'hevc' || audioCodec === 'aac'
     const dst = `${dstBase}.${useMp4 ? 'mp4' : 'webm'}`
     await rm(dst, { force: true })
 

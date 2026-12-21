@@ -9,7 +9,10 @@ import type {
   PermissionState,
   Project,
   RecordingOptions,
-  SessionSummary
+  AsrModelId,
+  AsrModelStatus,
+  SessionSummary,
+  UpdateState
 } from '@shared/types'
 
 function on<T extends unknown[]>(channel: string, cb: (...args: T) => void): () => void {
@@ -28,6 +31,20 @@ const api = {
   }> => ipcRenderer.invoke('app:info'),
 
   relaunch: (): Promise<void> => ipcRenderer.invoke('app:relaunch'),
+  asr: {
+    status: (id: AsrModelId): Promise<AsrModelStatus> => ipcRenderer.invoke('asr:status', id),
+    download: (id: AsrModelId): Promise<void> => ipcRenderer.invoke('asr:download', id),
+    cancel: (): Promise<void> => ipcRenderer.invoke('asr:cancel'),
+    remove: (id: AsrModelId): Promise<void> => ipcRenderer.invoke('asr:delete', id),
+    onProgress: (cb: (got: number, total: number) => void) => on('asr:progress', cb)
+  },
+  update: {
+    get: (): Promise<UpdateState> => ipcRenderer.invoke('update:get'),
+    check: (): Promise<UpdateState> => ipcRenderer.invoke('update:check'),
+    download: (): Promise<UpdateState> => ipcRenderer.invoke('update:download'),
+    install: (): Promise<void> => ipcRenderer.invoke('update:install'),
+    onState: (cb: (s: UpdateState) => void) => on('update:state', cb)
+  },
   sources: (): Promise<{ sources: CaptureSource[]; error?: string }> => ipcRenderer.invoke('sources:list'),
   displays: (): Promise<DisplayInfo[]> => ipcRenderer.invoke('displays:list'),
   permissions: (): Promise<PermissionState> => ipcRenderer.invoke('perm:get'),
@@ -38,9 +55,9 @@ const api = {
     begin: (opts: RecordingOptions): Promise<{ sessionId: string; display: DisplayInfo; nativeScreen: boolean }> =>
       ipcRenderer.invoke('rec:begin', opts),
     started: (): Promise<void> => ipcRenderer.invoke('rec:started'),
-    trackStarted: (track: 'mic' | 'camera'): Promise<void> => ipcRenderer.invoke('rec:track-started', track),
+    trackStarted: (track: 'mic' | 'camera' | 'system'): Promise<void> => ipcRenderer.invoke('rec:track-started', track),
     cameraFinished: (): Promise<void> => ipcRenderer.invoke('rec:camera-finished'),
-    chunk: (track: 'screen' | 'mic' | 'camera', data: Uint8Array): Promise<void> =>
+    chunk: (track: 'screen' | 'mic' | 'camera' | 'system', data: Uint8Array): Promise<void> =>
       ipcRenderer.invoke('rec:chunk', track, data),
     finished: (duration: number): Promise<Project> => ipcRenderer.invoke('rec:finished', duration),
     cancel: (reason?: string): Promise<void> => ipcRenderer.invoke('rec:cancel', reason),
@@ -71,7 +88,9 @@ const api = {
     load: (id: string): Promise<{ project: Project; mouse: MouseTrack }> => ipcRenderer.invoke('sessions:load', id),
     save: (project: Project): Promise<void> => ipcRenderer.invoke('sessions:save', project),
     recover: (id: string): Promise<Project> => ipcRenderer.invoke('sessions:recover', id),
-    reveal: (id: string): Promise<string> => ipcRenderer.invoke('sessions:reveal', id)
+    reveal: (id: string): Promise<string> => ipcRenderer.invoke('sessions:reveal', id),
+    rename: (id: string, name: string): Promise<void> => ipcRenderer.invoke('sessions:rename', id, name),
+    trash: (id: string): Promise<void> => ipcRenderer.invoke('sessions:trash', id)
   },
 
   exporter: {

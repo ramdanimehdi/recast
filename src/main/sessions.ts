@@ -24,6 +24,8 @@ import { remux } from './remux'
  *   screen.raw.webm   screen video as it is being recorded (appended every 2 s)
  *   mic.raw.webm      microphone audio, separate track (appended every 2 s)
  *   camera.raw.webm   camera video, separate track (appended every 2 s)
+ *   system.raw.webm   the computer's own sound, when asked for (Windows; on macOS the native
+ *                     helper writes system.raw.mov on the screen's time line)
  *   camera-layout.json  where the camera bubble was over time (autosaved)
  *   mouse.ndjson      mouse/keyboard events (appended every 2 s)
  *   (on macOS the screen is written by the native helper as screen.raw.mov, fragmented every 2 s)
@@ -34,7 +36,7 @@ import { remux } from './remux'
  *   project.json      editor state (zooms, style, aspect, export settings)
  */
 
-export type TrackName = 'screen' | 'mic' | 'camera'
+export type TrackName = 'screen' | 'mic' | 'camera' | 'system'
 
 interface SessionMeta {
   id: string
@@ -46,7 +48,7 @@ interface SessionMeta {
   duration?: number
   error?: string
   /** Seconds each track started after the screen. */
-  offsets?: { mic: number; camera: number }
+  offsets?: { mic: number; camera: number; system?: number }
 }
 
 export function recordingsRoot(): string {
@@ -164,6 +166,23 @@ export async function finalizeSession(
       }
     }
 
+    let systemFile: string | null = null
+    let systemOffset = 0
+    const rawSystem = ['system.raw.mov', 'system.raw.webm'].map((f) => join(dir, f)).find((f) => existsSync(f))
+    if (rawSystem) {
+      onProgress?.('تجهيز صوت الجهاز…')
+      try {
+        const sys = await remux(rawSystem, join(dir, 'system'))
+        if (sys.duration > 0) {
+          systemFile = sys.file
+          // the Mac helper writes it on the screen's own time line; a recorder track has an offset
+          systemOffset = rawSystem.endsWith('.mov') ? 0 : (meta.offsets?.system ?? 0)
+        }
+      } catch (err) {
+        console.warn('[recast] system audio remux failed, continuing without it', err)
+      }
+    }
+
     let cameraFile: string | null = null
     const rawCamera = join(dir, 'camera.raw.webm')
     if (existsSync(rawCamera)) {
@@ -194,7 +213,9 @@ export async function finalizeSession(
       media: {
         screen: screen.file.slice(dir.length + 1),
         mic: micFile ? micFile.slice(dir.length + 1) : null,
-        micOffset: meta.offsets?.mic ?? 0
+        micOffset: meta.offsets?.mic ?? 0,
+        system: systemFile ? systemFile.slice(dir.length + 1) : null,
+        systemOffset
       },
       camera: cameraFile ? await cameraSettings(dir, cameraFile.slice(dir.length + 1), meta) : null,
       videoSize: { width: screen.width, height: screen.height },
@@ -210,6 +231,7 @@ export async function finalizeSession(
     await rm(rawScreen, { force: true })
     if (micFile) await rm(rawMic, { force: true })
     if (cameraFile) await rm(rawCamera, { force: true })
+    if (systemFile && rawSystem) await rm(rawSystem, { force: true })
 
     meta.status = 'ready'
     meta.duration = screen.duration
@@ -249,6 +271,21 @@ export async function listSessions(activeId: string | null): Promise<SessionSumm
     }
   }
   return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+}
+
+/** Renames a recording (the list and, when it was finished, the editor's project). */
+export async function renameSession(id: string, name: string): Promise<void> {
+  const clean = name.replace(/\s+/g, ' ').trim().slice(0, 120)
+  if (!clean) throw new Error('الاسم فارغ')
+  const meta = await readMeta(id)
+  meta.name = clean
+  await writeMeta(meta)
+  const pj = join(sessionDir(id), 'project.json')
+  if (existsSync(pj)) {
+    const project = JSON.parse(await readFile(pj, 'utf8')) as Project
+    project.name = clean
+    await saveProject(project)
+  }
 }
 
 export async function loadProject(id: string): Promise<{ project: Project; mouse: MouseTrack }> {

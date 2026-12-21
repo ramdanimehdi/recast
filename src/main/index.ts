@@ -27,12 +27,15 @@ import { InputTracker } from './input-tracker'
 import { NativeScreenCapture, nativeHelperPath } from './native-capture'
 import { handleMediaProtocol, registerMediaScheme } from './media-protocol'
 import { getPermissions, requestPermission } from './permissions'
+import { cancelModelDownload, deleteModel, downloadModel, modelStatus } from './models'
+import { checkForUpdate, downloadUpdate, installUpdate, onUpdateState, updateState } from './updater'
 import {
   ActiveSession,
   finalizeSession,
   listSessions,
   loadProject,
   recordingsRoot,
+  renameSession,
   saveProject,
   sessionDir,
   type TrackName
@@ -73,7 +76,7 @@ interface Active {
   native: NativeScreenCapture | null
   bubble: CameraBubble | null
   /** performance.now() when each track really started, to line them up afterwards. */
-  starts: Partial<Record<'screen' | 'mic' | 'camera', number>>
+  starts: Partial<Record<'screen' | 'mic' | 'camera' | 'system', number>>
   cameraDone: Promise<void>
   resolveCameraDone: () => void
 }
@@ -336,7 +339,12 @@ async function goLive(a: Active): Promise<void> {
   if (a.native) {
     try {
       await a.native.start(
-        { displayId: a.display.id, out: join(a.session.dir, 'screen.raw.mov'), fps: a.opts.fps },
+        {
+          displayId: a.display.id,
+          out: join(a.session.dir, 'screen.raw.mov'),
+          fps: a.opts.fps,
+          systemAudio: a.opts.systemAudio ? join(a.session.dir, 'system.raw.mov') : undefined
+        },
         () => onScreenStarted(a)
       )
       if (active !== a) return
@@ -361,7 +369,7 @@ function onScreenStarted(a: Active): void {
   }, 250)
 }
 
-function onTrackStarted(track: 'mic' | 'camera'): void {
+function onTrackStarted(track: 'mic' | 'camera' | 'system'): void {
   if (!active) return
   active.starts[track] = performance.now()
 }
@@ -406,9 +414,9 @@ async function finishRecording(rendererDuration: number): Promise<Project> {
     const mouse = await a.tracker.stop(duration)
     await a.session.closeWriters()
     const base = a.starts.screen ?? 0
-    const off = (k: 'mic' | 'camera'): number =>
+    const off = (k: 'mic' | 'camera' | 'system'): number =>
       a.starts[k] !== undefined && a.starts.screen !== undefined ? (a.starts[k]! - base) / 1000 : 0
-    await a.session.update({ offsets: { mic: off('mic'), camera: off('camera') } })
+    await a.session.update({ offsets: { mic: off('mic'), camera: off('camera'), system: off('system') } })
     return await finalizeSession(a.session.meta.id, mouse, (message) =>
       sendControl({ phase: 'processing', message })
     )
@@ -457,6 +465,22 @@ function registerIpc(): void {
   ipcMain.handle('displays:list', () => screen.getAllDisplays().map(toDisplayInfo))
   ipcMain.handle('perm:get', () => getPermissions())
   ipcMain.handle('perm:request', (_e, kind) => requestPermission(kind))
+  ipcMain.handle('asr:status', (_e, id: 'turbo' | 'small') => modelStatus(id))
+  ipcMain.handle('asr:download', (e, id: 'turbo' | 'small') =>
+    downloadModel(id, (got, total) => {
+      if (!e.sender.isDestroyed()) e.sender.send('asr:progress', got, total)
+    })
+  )
+  ipcMain.handle('asr:cancel', () => cancelModelDownload())
+  ipcMain.handle('asr:delete', (_e, id: 'turbo' | 'small') => deleteModel(id))
+  ipcMain.handle('update:get', () => updateState())
+  ipcMain.handle('update:check', () => checkForUpdate())
+  ipcMain.handle('update:download', () => downloadUpdate())
+  ipcMain.handle('update:install', async () => {
+    // never in the middle of a recording
+    if (active) throw new Error('أنهِ التسجيل أولاً')
+    await installUpdate()
+  })
   ipcMain.handle('app:relaunch', () => {
     app.relaunch()
     app.exit(0)
@@ -466,11 +490,11 @@ function registerIpc(): void {
   ipcMain.handle('rec:started', () => {
     if (active && !active.native) onScreenStarted(active)
   })
-  ipcMain.handle('rec:track-started', (_e, track: 'mic' | 'camera') => onTrackStarted(track))
+  ipcMain.handle('rec:track-started', (_e, track: 'mic' | 'camera' | 'system') => onTrackStarted(track))
   ipcMain.handle('rec:camera-finished', () => active?.resolveCameraDone())
   ipcMain.handle('rec:chunk', async (_e, track: TrackName, data: Uint8Array) => {
     if (!active) return
-    if (track !== 'screen' && track !== 'mic' && track !== 'camera') throw new Error('bad track')
+    if (track !== 'screen' && track !== 'mic' && track !== 'camera' && track !== 'system') throw new Error('bad track')
     await active.session.appendChunk(track, data)
   })
   ipcMain.handle('bubble:resize', (_e, height: number) => active?.bubble?.resize(height))
@@ -492,6 +516,12 @@ function registerIpc(): void {
   ipcMain.handle('sessions:save', (_e, project: Project) => saveProject(project))
   ipcMain.handle('sessions:recover', (_e, id: string) => finalizeSession(id, null))
   ipcMain.handle('sessions:reveal', (_e, id: string) => shell.openPath(sessionDir(id)))
+  ipcMain.handle('sessions:rename', (_e, id: string, name: string) => renameSession(id, String(name)))
+  // Moves the folder to the Trash (recoverable from there), never deletes outright.
+  ipcMain.handle('sessions:trash', async (_e, id: string) => {
+    if (active?.session.meta.id === id) throw new Error('لا يمكن حذف تسجيل قيد التشغيل')
+    await shell.trashItem(sessionDir(id))
+  })
 
   ipcMain.handle('export:choose', async (_e, defaultName: string) => {
     const opts: Electron.SaveDialogOptions = {
@@ -584,7 +614,8 @@ if (!SELFTEST && !app.requestSingleInstanceLock()) {
         try {
           const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] })
           const src = sources.find((s) => s.id === pendingSourceId)
-          if (src) callback({ video: src })
+          // Windows can hand over the computer's sound with the screen; on macOS the native helper records it
+          if (src) callback(process.platform === 'win32' && active?.opts.systemAudio ? { video: src, audio: 'loopback' } : { video: src })
           else callback({})
         } catch {
           callback({})
@@ -595,6 +626,12 @@ if (!SELFTEST && !app.requestSingleInstanceLock()) {
     registerIpc()
     if (!SELFTEST) registerShortcuts()
     createMainWindow()
+    onUpdateState((s) => mainWin?.webContents.send('update:state', s))
+    // a quiet look for a newer version shortly after start, then twice a day
+    if ((app.isPackaged || process.env.RECAST_UPDATE_TEST) && !SELFTEST) {
+      setTimeout(() => void checkForUpdate(), 6000)
+      setInterval(() => void checkForUpdate(), 12 * 3600 * 1000)
+    }
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createMainWindow()
       else showMain()

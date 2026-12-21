@@ -8,14 +8,17 @@ import {
   cameraRect,
   cameraStateAt,
   drawCameraLayer,
+  maskRegion,
   needsMask
 } from '@/engine/cameraLayer'
-import { loadSegmenter, PersonMask } from '@/engine/segmenter'
+import { loadSegmenter, PersonMask, type MaskFrame } from '@/engine/segmenter'
 import { useEditor } from '@/lib/editorStore'
 import { mediaUrl } from '@/lib/media'
 import { activeCuts, EditTimeline } from '@/engine/silence'
 import { boxPadding, captionsAt, drawCaptions, ensureCaptionFonts, layoutCaption } from '@/engine/captions'
 import { updateCaption } from '@/lib/captionActions'
+import { DUCK_LEVEL } from '@/engine/audioMix'
+import { Program } from '@/engine/program'
 
 /**
  * Live preview. Uses the exact same camera + compositor as the exporter, drawing the
@@ -32,9 +35,12 @@ export function Preview(): React.JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const audioRef = useRef<HTMLAudioElement>(null)
+  const sysRef = useRef<HTMLAudioElement>(null)
+  const musicRef = useRef<HTMLAudioElement>(null)
+  const duckRef = useRef(1)
   const camRef = useRef<HTMLVideoElement>(null)
   const maskRef = useRef<PersonMask | null>(null)
-  const lastMaskFrame = useRef<{ t: number; mask: OffscreenCanvas | null }>({ t: -1, mask: null })
+  const lastMaskFrame = useRef<{ t: number; mask: MaskFrame | null }>({ t: -1, mask: null })
   const scratch = useMemo(() => new CameraScratch(), [])
   const [bgImage, setBgImage] = useState<HTMLImageElement | null>(null)
   const [segReady, setSegReady] = useState(false)
@@ -79,6 +85,47 @@ export function Preview(): React.JSX.Element {
   const rangeStop = useRef<number | null>(null)
   const inCut = useEditor((s) => !s.playing && edit.hasCuts && !!edit.cutAt(s.time))
 
+  // computer sound and music follow the screen video; the music plays in output time (after the
+  // intro card) and ducks while the coach speaks, like the export
+  const program = useMemo(() => new Program(project, false), [project])
+  const programRef = useRef(program)
+  programRef.current = program
+  const syncExtras = (t: number, force: boolean): void => {
+    const p = stateRef.current.project
+    const mix = p.mix ?? { mic: 1, system: 1 }
+    const a = audioRef.current
+    if (a) a.volume = Math.min(1, Math.max(0, mix.mic))
+    const s = sysRef.current
+    if (s && s.readyState > 0) {
+      s.volume = Math.min(1, Math.max(0, mix.system))
+      const st = Math.max(0, t - (p.media.systemOffset ?? 0))
+      if (force || Math.abs(s.currentTime - st) > 0.12) s.currentTime = st
+    }
+    const m = musicRef.current
+    const music = p.music
+    if (m && music && m.readyState > 0 && m.duration > 0) {
+      let mt = programRef.current.outputOf(t)
+      const over = mt >= m.duration
+      if (music.loop) mt %= m.duration
+      if (over && !music.loop) {
+        if (!m.paused) m.pause()
+      } else {
+        if (force || Math.abs(m.currentTime - mt) > 0.15) m.currentTime = mt
+        if (useEditor.getState().playing && m.paused) void m.play().catch(() => undefined)
+      }
+      let target = 1
+      const lv = useEditor.getState().levels
+      if (music.duck && lv) {
+        const w = Math.floor((t - (p.media.micOffset ?? 0)) * 100)
+        let loud = false
+        for (let k = w - 35; k <= w; k++) if (lv[k] !== undefined && lv[k] > -38) loud = true
+        target = loud ? DUCK_LEVEL : 1
+      }
+      duckRef.current += (target - duckRef.current) * (target < duckRef.current ? 0.35 : 0.05)
+      m.volume = Math.min(1, Math.max(0, music.volume * duckRef.current))
+    }
+  }
+
   const stateRef = useRef({ project, mouse, focus, frameAspect })
   stateRef.current = { project, mouse, focus, frameAspect }
 
@@ -103,11 +150,11 @@ export function Preview(): React.JSX.Element {
     const cv = camRef.current
     if (c && c.enabled && cv && cv.readyState >= 2 && cv.videoWidth) {
       const st = cameraStateAt(c.keyframes, t)
-      let mask: OffscreenCanvas | null = null
+      let mask: MaskFrame | null = null
       if (needsMask(c, st) && maskRef.current) {
         // segment only when the camera shows a new frame
         if (lastMaskFrame.current.t !== cv.currentTime || !lastMaskFrame.current.mask) {
-          mask = maskRef.current.update(cv, cv.videoWidth, cv.videoHeight, c.sensitivity, c.softness, true)
+          mask = maskRef.current.update(cv, cv.videoWidth, cv.videoHeight, c.sensitivity, c.softness, true, maskRegion(cv.videoWidth, cv.videoHeight))
           lastMaskFrame.current = { t: cv.currentTime, mask }
         } else mask = lastMaskFrame.current.mask
       }
@@ -204,6 +251,7 @@ export function Preview(): React.JSX.Element {
     if (a && a.readyState > 0) a.currentTime = Math.max(0, t - micOffset)
     const cv = camRef.current
     if (cv && cv.readyState > 0) cv.currentTime = Math.max(0, t - camOffset)
+    syncExtras(t, true)
     maskRef.current?.reset()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seekNonce])
@@ -226,13 +274,17 @@ export function Preview(): React.JSX.Element {
       if (a) a.currentTime = Math.max(0, v.currentTime - micOffset)
       const cv = camRef.current
       if (cv) cv.currentTime = Math.max(0, v.currentTime - camOffset)
+      syncExtras(v.currentTime, true)
       void v.play()
       void a?.play().catch(() => undefined)
       void cv?.play().catch(() => undefined)
+      void sysRef.current?.play().catch(() => undefined)
     } else {
       v.pause()
       a?.pause()
       camRef.current?.pause()
+      sysRef.current?.pause()
+      musicRef.current?.pause()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing, project.duration])
@@ -257,6 +309,7 @@ export function Preview(): React.JSX.Element {
             if (a) a.currentTime = at
             const cv0 = camRef.current
             if (cv0) cv0.currentTime = Math.max(0, cut.end - camOffset)
+            syncExtras(cut.end, true)
           }
         }
         if (rangeStop.current !== null && v.currentTime >= rangeStop.current) {
@@ -270,6 +323,7 @@ export function Preview(): React.JSX.Element {
         const cv = camRef.current
         const ct = Math.max(0, v.currentTime - camOffset)
         if (cv && Math.abs(cv.currentTime - ct) > 0.15) cv.currentTime = ct
+        syncExtras(v.currentTime, false)
       }
       raf = requestAnimationFrame(tick)
     }
@@ -350,6 +404,8 @@ export function Preview(): React.JSX.Element {
         onEnded={() => useEditor.getState().setPlaying(false)}
       />
       {project.media.mic && <audio ref={audioRef} src={mediaUrl(project.id, project.media.mic)} preload="auto" />}
+      {project.media.system && <audio ref={sysRef} src={mediaUrl(project.id, project.media.system)} preload="auto" />}
+      {project.music && <audio ref={musicRef} src={mediaUrl(project.id, project.music.file)} preload="auto" />}
       {cam && (
         <video
           ref={camRef}

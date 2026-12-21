@@ -18,9 +18,12 @@ export function recordingBitrate(width: number, height: number, fps: number): nu
 }
 
 /** Captures the chosen screen at its native pixel size (Retina included). Used on Windows and as the Mac fallback. */
-export async function getScreenStream(display: DisplayInfo, fps: number): Promise<MediaStream> {
+export async function getScreenStream(display: DisplayInfo, fps: number, withSound = false): Promise<MediaStream> {
   return navigator.mediaDevices.getDisplayMedia({
-    audio: false,
+    // the computer's own sound (Windows: loopback, granted by the main process)
+    audio: withSound
+      ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+      : false,
     video: {
       width: { ideal: display.pixelWidth, max: display.pixelWidth },
       height: { ideal: display.pixelHeight, max: display.pixelHeight },
@@ -48,15 +51,15 @@ export async function getCameraStream(deviceId: string): Promise<MediaStream> {
     audio: false,
     video: {
       deviceId: { exact: deviceId },
-      // 720p is plenty for a camera bubble and keeps the encoder light while the screen records
-      width: { ideal: 1280 },
-      height: { ideal: 720 },
+      // Full HD when the camera has it: the cut-out and portrait shapes show the coach large
+      width: { ideal: 1920 },
+      height: { ideal: 1080 },
       frameRate: { ideal: 30 }
     }
   })
 }
 
-export type TrackName = 'screen' | 'mic' | 'camera'
+export type TrackName = 'screen' | 'mic' | 'camera' | 'system'
 
 /**
  * Records one stream to its own file. Every 2 seconds the recorded chunk is handed to the
@@ -169,14 +172,22 @@ export function screenRecorder(stream: MediaStream, fps: number): TrackRecorder 
   })
 }
 
+/** The computer's sound, kept apart from the screen video so the editor can set its level. */
+export function systemRecorder(stream: MediaStream): TrackRecorder {
+  return new TrackRecorder('system', stream, ['audio/webm;codecs=opus', 'audio/webm'], { audio: 192_000 })
+}
+
 export function micRecorder(stream: MediaStream): TrackRecorder {
   return new TrackRecorder('mic', stream, ['audio/webm;codecs=opus', 'audio/webm'], { audio: 160_000 })
 }
 
 /** Camera: VP8 first — H.264 recording of a webcam can silently produce empty files on some Macs. */
 export function cameraRecorder(stream: MediaStream): TrackRecorder {
+  const s = stream.getVideoTracks()[0]?.getSettings() ?? {}
+  const pixels = (s.width ?? 1280) * (s.height ?? 720)
   return new TrackRecorder('camera', stream, ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm'], {
-    video: 6_000_000
+    // ~6 Mbps at 720p, ~12 Mbps at 1080p
+    video: Math.round(Math.min(14e6, Math.max(6e6, pixels * 30 * 0.2)))
   })
 }
 

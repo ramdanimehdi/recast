@@ -197,6 +197,34 @@ export interface ExportSettings {
   fps: 30 | 60
 }
 
+export interface MusicSettings {
+  /** File name inside the session folder. */
+  file: string
+  /** Name shown to the coach (the original file name). */
+  name: string
+  /** 0..1 */
+  volume: number
+  /** Lower the music while the coach speaks. */
+  duck: boolean
+  /** Start again when the track ends before the video. */
+  loop: boolean
+}
+
+export interface TitleCard {
+  enabled: boolean
+  title: string
+  subtitle: string
+  /** Seconds. */
+  duration: number
+}
+
+export interface TitleCards {
+  intro: TitleCard
+  outro: TitleCard
+  /** The coach's logo as a PNG data URL, shown on both cards. */
+  logo: string | null
+}
+
 export interface Project {
   version: 1
   id: string
@@ -208,7 +236,16 @@ export interface Project {
     mic: string | null
     /** Seconds the mic started after the screen (negative = before). */
     micOffset?: number
+    /** Sound of the computer itself (videos, calls), recorded on its own track. */
+    system?: string | null
+    systemOffset?: number
   }
+  /** Loudness of each recorded track in the export (1 = as recorded). */
+  mix?: { mic: number; system: number }
+  /** Background music under the voice. */
+  music?: MusicSettings | null
+  /** Title cards played before and after the recording. */
+  cards?: TitleCards
   camera?: CameraSettings | null
   videoSize: { width: number; height: number }
   aspect: AspectRatio
@@ -245,6 +282,8 @@ export interface RecordingOptions {
   cameraPreset: string
   fps: 30 | 60
   styleId: string
+  /** Also record the computer's own sound (videos, calls). */
+  systemAudio?: boolean
 }
 
 export interface PermissionState {
@@ -269,4 +308,21 @@ export interface BubbleState {
   background: CameraBackground
   presetId: string
   styleId: string
+}
+
+/** In-app update, as the home screen shows it. */
+export type UpdateState =
+  | { status: 'idle' }
+  | { status: 'none'; current: string }
+  | { status: 'available'; version: string; size: number; notes: string }
+  | { status: 'downloading'; version: string; progress: number }
+  | { status: 'ready'; version: string }
+  | { status: 'error'; version?: string; message: string }
+
+/** Free on-device speech-to-text (Whisper). */
+export type AsrModelId = 'turbo' | 'small'
+export interface AsrModelStatus {
+  id: AsrModelId
+  repo: string
+  ready: boolean
 }
