@@ -41,6 +41,7 @@ export function Preview(): React.JSX.Element {
   const camRef = useRef<HTMLVideoElement>(null)
   const maskRef = useRef<PersonMask | null>(null)
   const lastMaskFrame = useRef<{ t: number; mask: MaskFrame | null }>({ t: -1, mask: null })
+  const maskFailed = useRef(false)
   const scratch = useMemo(() => new CameraScratch(), [])
   const [bgImage, setBgImage] = useState<HTMLImageElement | null>(null)
   const [segReady, setSegReady] = useState(false)
@@ -154,7 +155,14 @@ export function Preview(): React.JSX.Element {
       if (needsMask(c, st) && maskRef.current) {
         // segment only when the camera shows a new frame
         if (lastMaskFrame.current.t !== cv.currentTime || !lastMaskFrame.current.mask) {
-          mask = maskRef.current.update(cv, cv.videoWidth, cv.videoHeight, c.sensitivity, c.softness, true, maskRegion(cv.videoWidth, cv.videoHeight))
+          try {
+            mask = maskRef.current.update(cv, cv.videoWidth, cv.videoHeight, c.sensitivity, c.softness, true, maskRegion(cv.videoWidth, cv.videoHeight))
+          } catch (err) {
+            // never let isolation take the editor down: show the camera as it is
+            if (!maskFailed.current) console.error('[recast] preview isolation failed', err)
+            maskFailed.current = true
+            mask = null
+          }
           lastMaskFrame.current = { t: cv.currentTime, mask }
         } else mask = lastMaskFrame.current.mask
       }
@@ -395,6 +403,7 @@ export function Preview(): React.JSX.Element {
       <video
         ref={videoRef}
         src={mediaUrl(project.id, project.media.screen)}
+        crossOrigin="anonymous"
         preload="auto"
         muted
         playsInline
@@ -403,13 +412,14 @@ export function Preview(): React.JSX.Element {
         onSeeked={draw}
         onEnded={() => useEditor.getState().setPlaying(false)}
       />
-      {project.media.mic && <audio ref={audioRef} src={mediaUrl(project.id, project.media.mic)} preload="auto" />}
+      {project.media.mic && <audio ref={audioRef} src={mediaUrl(project.id, project.media.mic)} crossOrigin="anonymous" preload="auto" />}
       {project.media.system && <audio ref={sysRef} src={mediaUrl(project.id, project.media.system)} preload="auto" />}
       {project.music && <audio ref={musicRef} src={mediaUrl(project.id, project.music.file)} preload="auto" />}
       {cam && (
         <video
           ref={camRef}
           src={mediaUrl(project.id, cam.file)}
+          crossOrigin="anonymous"
           preload="auto"
           muted
           playsInline

@@ -82,7 +82,13 @@ export function handleMediaProtocol(): void {
       const { size } = await stat(file)
       const type = MIME[file.split('.').pop() ?? ''] ?? 'application/octet-stream'
       const range = request.headers.get('range')
-      const baseHeaders = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-cache' }
+      // CORS so the editor may read the camera frames it draws (background isolation needs the pixels)
+      const baseHeaders = {
+        'Content-Type': type,
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'no-cache',
+        'Access-Control-Allow-Origin': '*'
+      }
 
       if (request.method === 'HEAD') {
         return new Response(null, { status: 200, headers: { ...baseHeaders, 'Content-Length': String(size) } })

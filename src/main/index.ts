@@ -116,6 +116,12 @@ function createMainWindow(): void {
     controlWin = null
   })
   const uiShot = !app.isPackaged ? process.env.RECAST_UISHOT : undefined
+  if (!app.isPackaged) {
+    // dev: renderer warnings and errors in the terminal
+    mainWin.webContents.on('console-message', (e) => {
+      if (e.level === 'warning' || e.level === 'error') console.log(`[renderer ${e.level}] ${e.message}`)
+    })
+  }
   loadRoute(
     mainWin,
     SELFTEST

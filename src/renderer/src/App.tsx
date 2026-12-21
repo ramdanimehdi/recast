@@ -6,6 +6,7 @@ import { CameraBubble } from './screens/CameraBubble'
 import { SelfTest } from './screens/SelfTest'
 import { SegTest } from './screens/SegTest'
 import { SilTest } from './screens/SilTest'
+import { ErrorBoundary } from './components/ErrorBoundary'
 
 function useHashRoute(): string {
   const [hash, setHash] = useState(() => window.location.hash.replace(/^#\/?/, ''))
@@ -28,6 +29,15 @@ export function App(): React.JSX.Element {
   if (route === 'selftest') return <SelfTest />
   if (route.startsWith('segtest/')) return <SegTest sessionId={decodeURIComponent(route.slice(8))} />
   if (route.startsWith('siltest/')) return <SilTest sessionId={decodeURIComponent(route.slice(8))} />
-  if (route.startsWith('editor/')) return <Editor key={route} sessionId={decodeURIComponent(route.slice(7))} />
-  return <Home />
+  if (route.startsWith('editor/'))
+    return (
+      <ErrorBoundary key={route}>
+        <Editor sessionId={decodeURIComponent(route.slice(7))} />
+      </ErrorBoundary>
+    )
+  return (
+    <ErrorBoundary>
+      <Home />
+    </ErrorBoundary>
+  )
 }
