@@ -1,4 +1,5 @@
-import type { AspectRatio, BrandStyle, ClickEvent, Project } from '@shared/types'
+import type { AspectRatio, BlurRegion, BrandStyle, ClickEvent, Project } from '@shared/types'
+import { drawBlurs } from './blur'
 import { ASPECTS, frameModeFor, type Rect } from './camera'
 
 export interface Layout {
@@ -82,6 +83,8 @@ export interface DrawInput {
   srcH: number
   viewport: Rect & { scale: number }
   clicks: ClickEvent[]
+  /** Areas of the screen to hide. */
+  blurs?: BlurRegion[]
   t: number
 }
 
@@ -89,7 +92,7 @@ const RING_DURATION = 0.55
 
 /**
  * Draws one output frame: background → shadow → rounded screen frame showing the
- * camera viewport (cropped from the full-resolution source) → click rings.
+ * camera viewport (cropped from the full-resolution source) → hidden areas → click rings.
  */
 export function drawComposite(ctx: Ctx, layout: Layout, style: BrandStyle, input: DrawInput): void {
   const { W, H, frame, radius, minSide } = layout
@@ -120,6 +123,7 @@ export function drawComposite(ctx: Ctx, layout: Layout, style: BrandStyle, input
     ctx.fillStyle = '#111'
     ctx.fillRect(frame.x, frame.y, frame.w, frame.h)
   }
+  drawBlurs(ctx, input.blurs, input.t, input.source, input.srcW, input.srcH, v, frame)
 
   if (style.showClickRings) {
     for (const c of input.clicks) {

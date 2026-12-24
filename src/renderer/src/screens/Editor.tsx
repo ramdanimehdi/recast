@@ -12,6 +12,8 @@ import { activeCuts, EditTimeline } from '@/engine/silence'
 import { ensureLevels } from '@/lib/silenceActions'
 import { deleteCaption } from '@/lib/captionActions'
 import { setRangeEnd, setRangeStart } from '@/lib/rangeActions'
+import { removeTrim, trimAtPlayhead } from '@/lib/trimActions'
+import { removeBlur } from '@/lib/blurActions'
 
 const ASPECT_OPTIONS: { v: AspectRatio; label: string }[] = [
   { v: '16:9', label: 'يوتيوب 16:9' },
@@ -63,6 +65,12 @@ export function Editor({ sessionId }: { sessionId: string }): React.JSX.Element 
         s.setPlaying(!s.playing)
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && s.selectedCaptionId) {
         deleteCaption(s.selectedCaptionId)
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && s.selectedTrimId) {
+        removeTrim(s.selectedTrimId)
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && s.selectedBlurId) {
+        removeBlur(s.selectedBlurId)
+      } else if (e.code === 'KeyX' && !mod) {
+        trimAtPlayhead()
       } else if (e.code === 'KeyI' && !mod) {
         setRangeStart(s.time)
       } else if (e.code === 'KeyO' && !mod) {
@@ -202,7 +210,7 @@ function Transport(): React.JSX.Element {
           <svg viewBox="0 0 24 24" className="ms-0.5 size-5 fill-ink-900"><path d="M8 5v14l11-7z" /></svg>
         )}
       </button>
-      <span className="num w-20 text-sm text-ink-400" title={edit.hasCuts ? 'المدة بعد حذف السكتات' : undefined}>
+      <span className="num w-20 text-sm text-ink-400" title={edit.hasCuts ? 'المدة بعد القص وحذف السكتات' : undefined}>
         {edit.hasCuts ? (
           <>
             {formatTime(edit.outDuration)} <span className="text-[10px] text-teal-400">✂</span>

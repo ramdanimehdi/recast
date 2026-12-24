@@ -1,13 +1,15 @@
 import { create } from 'zustand'
 import type { MouseTrack, Project } from '@shared/types'
 
-export type InspectorTab = 'zoom' | 'camera' | 'silence' | 'captions' | 'audio' | 'cards' | 'style'
+export type InspectorTab = 'zoom' | 'camera' | 'silence' | 'blur' | 'captions' | 'audio' | 'cards' | 'style'
 
 interface EditorState {
   project: Project | null
   mouse: MouseTrack | null
   selectedZoomId: string | null
   selectedCaptionId: string | null
+  selectedTrimId: string | null
+  selectedBlurId: string | null
   inspectorTab: InspectorTab
   time: number
   playing: boolean
@@ -28,6 +30,8 @@ interface EditorState {
   redo(): void
   select(id: string | null): void
   selectCaption(id: string | null): void
+  selectTrim(id: string | null): void
+  selectBlur(id: string | null): void
   setInspectorTab(tab: InspectorTab): void
   seek(t: number): void
   setTimeFromPlayback(t: number): void
@@ -37,12 +41,15 @@ interface EditorState {
 }
 
 const HISTORY = 60
+const NOTHING = { selectedZoomId: null, selectedCaptionId: null, selectedTrimId: null, selectedBlurId: null, pickCenter: false }
 
 export const useEditor = create<EditorState>((set, get) => ({
   project: null,
   mouse: null,
   selectedZoomId: null,
   selectedCaptionId: null,
+  selectedTrimId: null,
+  selectedBlurId: null,
   inspectorTab: 'zoom',
   time: 0,
   playing: false,
@@ -60,6 +67,8 @@ export const useEditor = create<EditorState>((set, get) => ({
       mouse,
       selectedZoomId: null,
       selectedCaptionId: null,
+      selectedTrimId: null,
+      selectedBlurId: null,
       time: 0,
       playing: false,
       past: [],
@@ -95,9 +104,18 @@ export const useEditor = create<EditorState>((set, get) => ({
     set({ project: future[0], future: future.slice(1), past: [...past, project] })
   },
 
-  select: (id) => set({ selectedZoomId: id, pickCenter: false, ...(id ? { selectedCaptionId: null } : {}) }),
-  selectCaption: (id) =>
-    set({ selectedCaptionId: id, ...(id ? { selectedZoomId: null, pickCenter: false, inspectorTab: 'captions' as const } : {}) }),
+  // one thing is selected at a time, so the Delete key never has two targets
+  select: (id) =>
+    set({
+      selectedZoomId: id,
+      pickCenter: false,
+      selectedTrimId: null,
+      selectedBlurId: null,
+      ...(id ? { selectedCaptionId: null } : {})
+    }),
+  selectCaption: (id) => set({ selectedCaptionId: id, ...(id ? { ...NOTHING, selectedCaptionId: id, inspectorTab: 'captions' as const } : {}) }),
+  selectTrim: (id) => set({ selectedTrimId: id, ...(id ? { ...NOTHING, selectedTrimId: id, inspectorTab: 'silence' as const } : {}) }),
+  selectBlur: (id) => set({ selectedBlurId: id, ...(id ? { ...NOTHING, selectedBlurId: id, inspectorTab: 'blur' as const } : {}) }),
   setInspectorTab: (tab) => set({ inspectorTab: tab }),
   seek: (t) => {
     const d = get().project?.duration ?? 0

@@ -22,6 +22,7 @@ import type {
   RecordingOptions
 } from '@shared/types'
 import type { CameraShape } from '@shared/types'
+import { Prompter } from './prompter'
 import { CameraBubble, layoutPath } from './bubble'
 import { InputTracker } from './input-tracker'
 import { NativeScreenCapture, nativeHelperPath } from './native-capture'
@@ -49,6 +50,8 @@ const SILTEST = process.env.RECAST_SILTEST ?? ''
 const COUNTDOWN_SECONDS = SELFTEST ? 1 : 3
 const SHORTCUT_RECORD = 'CommandOrControl+Shift+R'
 const SHORTCUT_PAUSE = 'CommandOrControl+Shift+P'
+/** Stops / continues the teleprompter; taken only while one is on screen. */
+const SHORTCUT_PROMPTER = 'CommandOrControl+Shift+Space'
 
 // A development copy must never share the single-instance lock or settings with the
 // installed app, otherwise opening the installed Recast just focuses the dev window.
@@ -75,6 +78,7 @@ interface Active {
   ticker: NodeJS.Timeout | null
   native: NativeScreenCapture | null
   bubble: CameraBubble | null
+  prompter: Prompter | null
   /** performance.now() when each track really started, to line them up afterwards. */
   starts: Partial<Record<'screen' | 'mic' | 'camera' | 'system', number>>
   cameraDone: Promise<void>
@@ -130,7 +134,7 @@ function createMainWindow(): void {
         ? `segtest/${encodeURIComponent(SEGTEST)}`
         : SILTEST
           ? `siltest/${encodeURIComponent(SILTEST)}`
-          : uiShot
+          : uiShot && uiShot !== 'home'
             ? `editor/${encodeURIComponent(uiShot)}`
             : 'home'
   )
@@ -139,25 +143,31 @@ function createMainWindow(): void {
 
 /**
  * Dev tool (unpackaged only): RECAST_UISHOT=<sessionId> opens the editor, then runs the steps in
- * the JSON file RECAST_UISHOT_STEPS ([{ js?, wait?, shot? }]) and saves the screenshots.
+ * the JSON file RECAST_UISHOT_STEPS ([{ js?, wait?, shot?, win? }]) and saves the screenshots.
+ * RECAST_UISHOT=home starts on the home screen; win: 'prompter' | 'control' acts on that window.
  */
 async function runUiShot(win: BrowserWindow): Promise<void> {
   const { readFile, writeFile } = await import('node:fs/promises')
-  const steps: { js?: string; wait?: number; shot?: string }[] = JSON.parse(
+  const steps: { js?: string; wait?: number; shot?: string; win?: 'prompter' | 'control' }[] = JSON.parse(
     await readFile(process.env.RECAST_UISHOT_STEPS ?? '', 'utf8')
   )
   await new Promise<void>((r) => win.webContents.once('did-finish-load', () => r()))
   const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
   await sleep(3000)
   for (const step of steps) {
-    if (step.js) console.log('[uishot]', JSON.stringify(await win.webContents.executeJavaScript(step.js).catch((e) => String(e))))
+    const target = step.win === 'prompter' ? active?.prompter?.win : step.win === 'control' ? controlWin : win
+    if (!target || target.isDestroyed()) {
+      console.log('[uishot] no window', step.win)
+      continue
+    }
+    if (step.js) console.log('[uishot]', JSON.stringify(await target.webContents.executeJavaScript(step.js).catch((e) => String(e))))
     await sleep(step.wait ?? 600)
-    if (step.shot) await writeFile(step.shot, (await win.webContents.capturePage()).toPNG())
+    if (step.shot) await writeFile(step.shot, (await target.webContents.capturePage()).toPNG())
   }
   app.exit(0)
 }
 
-function getControlWindow(display: DisplayInfo): BrowserWindow {
+function getControlWindow(display: DisplayInfo, below = 0): BrowserWindow {
   if (!controlWin || controlWin.isDestroyed()) {
     controlWin = new BrowserWindow({
       width: 380,
@@ -180,12 +190,29 @@ function getControlWindow(display: DisplayInfo): BrowserWindow {
     loadRoute(controlWin, 'control')
   }
   const b = display.bounds
-  controlWin.setPosition(Math.round(b.x + b.width / 2 - 190), Math.round(b.y + 28))
+  controlWin.setPosition(Math.round(b.x + b.width / 2 - 190), Math.round(b.y + 28 + below))
   return controlWin
 }
 
 function sendControl(state: ControlState): void {
   controlWin?.webContents.send('control:state', state)
+  active?.prompter?.send('control:state', state)
+}
+
+/** Whether a point of the screen is on one of Recast's floating windows. */
+function overOwnWindow(p: { x: number; y: number }): boolean {
+  return [controlWin, active?.bubble?.win, active?.prompter?.win].some((w) => {
+    if (!w || w.isDestroyed() || !w.isVisible()) return false
+    const b = w.getBounds()
+    return p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height
+  })
+}
+
+function closePrompter(a: Active): void {
+  if (!a.prompter) return
+  a.prompter.close()
+  a.prompter = null
+  globalShortcut.unregister(SHORTCUT_PROMPTER)
 }
 
 function sendMain(channel: string, ...args: unknown[]): void {
@@ -257,8 +284,8 @@ async function beginRecording(
   const d =
     screen.getAllDisplays().find((x) => String(x.id) === opts.displayId) ?? screen.getPrimaryDisplay()
   const display = toDisplayInfo(d)
-  const sess = await ActiveSession.create(opts, display)
-  const tracker = new InputTracker(display, join(sess.dir, 'mouse.ndjson'))
+  const sess = await ActiveSession.create({ ...opts, prompterText: undefined }, display)
+  const tracker = new InputTracker(display, join(sess.dir, 'mouse.ndjson'), overOwnWindow)
   const helper = SELFTEST ? null : nativeHelperPath()
   pendingSourceId = opts.sourceId
   let resolveCameraDone = (): void => undefined
@@ -274,6 +301,7 @@ async function beginRecording(
     ticker: null,
     native: helper ? new NativeScreenCapture(helper) : null,
     bubble: null,
+    prompter: null,
     starts: {},
     cameraDone,
     resolveCameraDone: () => resolveCameraDone()
@@ -299,8 +327,14 @@ async function beginRecording(
     a.bubble.show()
   }
 
+  if (opts.prompterText?.trim() && !SELFTEST) {
+    a.prompter = new Prompter(display, (w) => loadRoute(w, 'prompter'), webPreferences())
+    a.prompter.show()
+    globalShortcut.register(SHORTCUT_PROMPTER, () => a.prompter?.send('prompter:toggle'))
+  }
+
   if (!SELFTEST) {
-    const ctl = getControlWindow(display)
+    const ctl = getControlWindow(display, a.prompter ? Prompter.SPACE : 0)
     ctl.showInactive()
     mainWin?.hide()
   }
@@ -407,6 +441,7 @@ async function finishRecording(rendererDuration: number): Promise<Project> {
   if (!active) throw new Error('لا يوجد تسجيل نشط')
   const a = active
   a.phase = 'stopping'
+  closePrompter(a)
   if (a.ticker) clearInterval(a.ticker)
   sendControl({ phase: 'processing', message: 'جارٍ حفظ التسجيل…' })
   try {
@@ -441,6 +476,7 @@ async function cancelRecording(reason?: string): Promise<void> {
   active = null
   pendingSourceId = null
   if (a.ticker) clearInterval(a.ticker)
+  closePrompter(a)
   a.native?.kill()
   a.resolveCameraDone()
   await a.bubble?.close().catch(() => undefined)
@@ -465,7 +501,7 @@ function registerIpc(): void {
     version: app.getVersion(),
     recordingsRoot: recordingsRoot(),
     selftest: SELFTEST,
-    shortcuts: { record: SHORTCUT_RECORD, pause: SHORTCUT_PAUSE }
+    shortcuts: { record: SHORTCUT_RECORD, pause: SHORTCUT_PAUSE, prompter: SHORTCUT_PROMPTER }
   }))
   ipcMain.handle('sources:list', () => listSources())
   ipcMain.handle('displays:list', () => screen.getAllDisplays().map(toDisplayInfo))
@@ -503,6 +539,7 @@ function registerIpc(): void {
     if (track !== 'screen' && track !== 'mic' && track !== 'camera' && track !== 'system') throw new Error('bad track')
     await active.session.appendChunk(track, data)
   })
+  ipcMain.handle('prompter:text', () => active?.opts.prompterText ?? '')
   ipcMain.handle('bubble:resize', (_e, height: number) => active?.bubble?.resize(height))
   ipcMain.handle('bubble:move', (_e, x: number, y: number) => active?.bubble?.moveTo(x, y))
   ipcMain.handle('bubble:shape', (_e, shape: CameraShape) => active?.bubble?.setShape(shape))

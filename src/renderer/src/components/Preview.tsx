@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { CAMERA_SHAPES } from '@shared/camera'
-import { buildFocusTrack, viewportAt } from '@/engine/camera'
+import { blursAt, regionRect } from '@/engine/blur'
+import { buildFocusTrack, viewportAt, type FocusTrack } from '@/engine/camera'
 import { computeLayout, drawComposite, frameAspectFor, outputSize } from '@/engine/compositor'
 import {
   activeKeyframeIndex,
@@ -16,6 +17,7 @@ import { useEditor } from '@/lib/editorStore'
 import { mediaUrl } from '@/lib/media'
 import { activeCuts, EditTimeline } from '@/engine/silence'
 import { boxPadding, captionsAt, drawCaptions, ensureCaptionFonts, layoutCaption } from '@/engine/captions'
+import { updateBlur } from '@/lib/blurActions'
 import { updateCaption } from '@/lib/captionActions'
 import { DUCK_LEVEL } from '@/engine/audioMix'
 import { Program } from '@/engine/program'
@@ -145,6 +147,7 @@ export function Preview(): React.JSX.Element {
       srcH,
       viewport: viewportAt(f, p.zooms, t, srcW, srcH, fa),
       clicks: m.clicks,
+      blurs: p.blurs,
       t
     })
     const c = p.camera
@@ -271,7 +274,7 @@ export function Preview(): React.JSX.Element {
     if (!v) return
     if (playing) {
       if (v.ended || v.currentTime >= project.duration - 0.05) v.currentTime = 0
-      // starting inside a removed pause: play from where the export continues
+      // starting inside a removed part: play from where the export continues
       const cut = editRef.current.cutAt(v.currentTime)
       if (cut) {
         if (cut.end >= project.duration - 0.05) v.currentTime = editRef.current.kept[0].start
@@ -305,7 +308,7 @@ export function Preview(): React.JSX.Element {
       const v = videoRef.current
       const a = audioRef.current
       if (v) {
-        // jump over removed pauses, like the exported video
+        // jump over removed parts, like the exported video
         const cut = editRef.current.hasCuts ? editRef.current.cutAt(v.currentTime) : null
         if (cut && !v.seeking) {
           if (cut.end >= project.duration - 0.05) {
@@ -378,6 +381,7 @@ export function Preview(): React.JSX.Element {
       srcH,
       viewport: viewportAt(focus, [], video.currentTime, srcW, srcH, frameAspect),
       clicks: [],
+      blurs: project.blurs,
       t: video.currentTime
     })
   }, [pickCenter, project, focus, frameAspect, srcW, srcH])
@@ -392,7 +396,7 @@ export function Preview(): React.JSX.Element {
       />
       {inCut && (
         <div className="pointer-events-none absolute top-3 rounded-full bg-red-500/90 px-4 py-1.5 text-sm font-medium text-white">
-          ✂ هذه السكتة محذوفة من الفيديو المصدَّر
+          ✂ هذا الجزء محذوف من الفيديو المصدَّر
         </div>
       )}
       {pickCenter && (
@@ -428,6 +432,7 @@ export function Preview(): React.JSX.Element {
           onSeeked={() => !useEditor.getState().playing && draw()}
         />
       )}
+      {!playing && !pickCenter && box.w > 0 && <BlurHandles box={box} focus={focus} />}
       {cam?.enabled && !playing && !pickCenter && box.w > 0 && <CameraHandle box={box} />}
       {!playing && !pickCenter && box.w > 0 && <CaptionHandles box={box} fontsReady={fontsReady} />}
     </div>
@@ -501,6 +506,106 @@ function CameraHandle({ box }: { box: { w: number; h: number } }): React.JSX.Ele
           onPointerUp={end}
           title="اسحب لتغيير الحجم"
         />
+      </div>
+    </div>
+  )
+}
+
+type Corner = 'tl' | 'tr' | 'bl' | 'br'
+const CORNERS: { k: Corner; cls: string }[] = [
+  { k: 'tl', cls: 'left-0 top-0 cursor-nwse-resize' },
+  { k: 'tr', cls: 'right-0 top-0 cursor-nesw-resize' },
+  { k: 'bl', cls: 'left-0 bottom-0 cursor-nesw-resize' },
+  { k: 'br', cls: 'right-0 bottom-0 cursor-nwse-resize' }
+]
+
+/** Hidden areas at the playhead: drag to move, drag a corner to resize. They stay on the screen's own coordinates. */
+function BlurHandles({ box, focus }: { box: { w: number; h: number }; focus: FocusTrack }): React.JSX.Element | null {
+  const project = useEditor((s) => s.project)!
+  const time = useEditor((s) => s.time)
+  const selectedId = useEditor((s) => s.selectedBlurId)
+  const drag = useRef<{ id: string; corner: Corner | null; x0: number; y0: number; x: number; y: number; w: number; h: number } | null>(null)
+  const visible = blursAt(project.blurs, time)
+  if (!visible.length) return null
+  const { width: srcW, height: srcH } = project.videoSize
+  const f = computeLayout(box.w, box.h, project.aspect, project.style, srcW, srcH).frame
+  const v = viewportAt(focus, project.zooms, time, srcW, srcH, frameAspectFor(project))
+
+  const begin = (e: React.PointerEvent, id: string, corner: Corner | null): void => {
+    e.stopPropagation()
+    e.currentTarget.setPointerCapture(e.pointerId)
+    const b = project.blurs!.find((x) => x.id === id)!
+    useEditor.getState().selectBlur(id)
+    useEditor.getState().update(() => undefined) // one undo step per drag
+    drag.current = { id, corner, x0: e.clientX, y0: e.clientY, x: b.x, y: b.y, w: b.w, h: b.h }
+  }
+  const move = (e: React.PointerEvent): void => {
+    const d = drag.current
+    if (!d) return
+    // mouse pixels → fraction of the recorded screen
+    const dx = (((e.clientX - d.x0) / f.w) * v.w) / srcW
+    const dy = (((e.clientY - d.y0) / f.h) * v.h) / srcH
+    const r4 = (n: number): number => Math.round(n * 10000) / 10000
+    const MIN = 0.01
+    updateBlur(
+      d.id,
+      (b) => {
+        if (!d.corner) {
+          b.x = r4(Math.min(1 - d.w, Math.max(0, d.x + dx)))
+          b.y = r4(Math.min(1 - d.h, Math.max(0, d.y + dy)))
+          return
+        }
+        let [x1, y1, x2, y2] = [d.x, d.y, d.x + d.w, d.y + d.h]
+        if (d.corner === 'tl' || d.corner === 'bl') x1 = Math.max(0, Math.min(x2 - MIN, x1 + dx))
+        else x2 = Math.min(1, Math.max(x1 + MIN, x2 + dx))
+        if (d.corner === 'tl' || d.corner === 'tr') y1 = Math.max(0, Math.min(y2 - MIN, y1 + dy))
+        else y2 = Math.min(1, Math.max(y1 + MIN, y2 + dy))
+        b.x = r4(x1)
+        b.y = r4(y1)
+        b.w = r4(x2 - x1)
+        b.h = r4(y2 - y1)
+      },
+      false
+    )
+  }
+  const end = (): void => {
+    drag.current = null
+  }
+
+  return (
+    <div
+      className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
+      style={{ width: box.w, height: box.h }}
+    >
+      <div className="absolute overflow-hidden" style={{ left: f.x, top: f.y, width: f.w, height: f.h }}>
+        {visible.map((b) => {
+          const r = regionRect(b, v, { x: 0, y: 0, w: f.w, h: f.h }, srcW, srcH)
+          const sel = b.id === selectedId
+          return (
+            <div
+              key={b.id}
+              className={`pointer-events-auto absolute cursor-move ${
+                sel ? 'ring-2 ring-inset ring-sky-400' : 'ring-1 ring-inset ring-white/40 hover:ring-white'
+              }`}
+              style={{ left: r.x, top: r.y, width: r.w, height: r.h }}
+              onPointerDown={(e) => begin(e, b.id, null)}
+              onPointerMove={move}
+              onPointerUp={end}
+              title="اسحب لتحريك التغبيش، واسحب زواياه لتغيير حجمه"
+            >
+              {sel &&
+                CORNERS.map((c) => (
+                  <div
+                    key={c.k}
+                    className={`absolute size-3 border border-white bg-sky-400 ${c.cls}`}
+                    onPointerDown={(e) => begin(e, b.id, c.k)}
+                    onPointerMove={move}
+                    onPointerUp={end}
+                  />
+                ))}
+            </div>
+          )
+        })}
       </div>
     </div>
   )

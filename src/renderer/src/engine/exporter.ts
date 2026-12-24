@@ -292,6 +292,7 @@ export async function exportProject(
         srcH,
         viewport,
         clicks: mouse.clicks,
+        blurs: project.blurs,
         t
       })
       if (cam && camIter) {

@@ -27,17 +27,25 @@ export function silenceSettings(p: Project): SilenceSettings {
   return { ...DEFAULT_SILENCE, ...p.silence }
 }
 
-/** The cuts that apply to the preview and the export right now. */
-export function activeCuts(p: Project): CutSegment[] {
-  return p.silence?.enabled ? (p.cuts ?? []) : []
+/** Everything removed from the preview and the export right now: pauses (when on) + manual cuts. */
+export function activeCuts(p: Project): Range[] {
+  return [...(p.silence?.enabled ? (p.cuts ?? []) : []), ...(p.trims ?? [])]
+}
+
+/** Seconds left of a recording once these parts are removed. */
+export function keptSeconds(cuts: Range[], duration: number): number {
+  const removed = mergeRanges(
+    cuts.map((c) => ({ start: Math.max(0, c.start), end: Math.min(duration, c.end) })).filter((c) => c.end > c.start)
+  )
+  return duration - removed.reduce((s, r) => s + (r.end - r.start), 0)
 }
 
 /**
- * Everything left out of an export: the removed pauses, plus what lies outside the chosen range
+ * Everything left out of an export: the removed parts, plus what lies outside the chosen range
  * when only a part of the recording is exported.
  */
-export function exportCuts(p: Project, onlyRange: boolean): Pick<CutSegment, 'start' | 'end'>[] {
-  const cuts: Pick<CutSegment, 'start' | 'end'>[] = [...activeCuts(p)]
+export function exportCuts(p: Project, onlyRange: boolean): Range[] {
+  const cuts: Range[] = [...activeCuts(p)]
   const r = p.range
   if (onlyRange && r && r.end - r.start > 0.05) {
     if (r.start > 0) cuts.push({ start: 0, end: r.start })
@@ -187,7 +195,7 @@ export class EditTimeline {
   readonly outDuration: number
 
   constructor(
-    cuts: Pick<CutSegment, 'start' | 'end'>[],
+    cuts: Range[],
     readonly duration: number
   ) {
     const removed = mergeRanges(

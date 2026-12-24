@@ -3,6 +3,7 @@ import { Home } from './screens/Home'
 import { Editor } from './screens/Editor'
 import { ControlBar } from './screens/ControlBar'
 import { CameraBubble } from './screens/CameraBubble'
+import { Prompter } from './screens/Prompter'
 import { SelfTest } from './screens/SelfTest'
 import { SegTest } from './screens/SegTest'
 import { SilTest } from './screens/SilTest'
@@ -26,6 +27,7 @@ export function App(): React.JSX.Element {
   const route = useHashRoute()
   if (route === 'control') return <ControlBar />
   if (route === 'bubble') return <CameraBubble />
+  if (route === 'prompter') return <Prompter />
   if (route === 'selftest') return <SelfTest />
   if (route.startsWith('segtest/')) return <SegTest sessionId={decodeURIComponent(route.slice(8))} />
   if (route.startsWith('siltest/')) return <SilTest sessionId={decodeURIComponent(route.slice(8))} />

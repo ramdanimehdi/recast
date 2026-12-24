@@ -27,7 +27,7 @@ const api = {
     version: string
     recordingsRoot: string
     selftest: boolean
-    shortcuts: { record: string; pause: string }
+    shortcuts: { record: string; pause: string; prompter: string }
   }> => ipcRenderer.invoke('app:info'),
 
   relaunch: (): Promise<void> => ipcRenderer.invoke('app:relaunch'),
@@ -72,6 +72,11 @@ const api = {
   control: {
     onState: (cb: (s: ControlState) => void) => on('control:state', cb),
     command: (cmd: 'pause' | 'resume' | 'stop'): void => ipcRenderer.send('control:command', cmd)
+  },
+
+  prompter: {
+    text: (): Promise<string> => ipcRenderer.invoke('prompter:text'),
+    onToggle: (cb: () => void) => on('prompter:toggle', cb)
   },
 
   bubble: {

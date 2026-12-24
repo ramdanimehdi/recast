@@ -7,6 +7,7 @@ import type { CameraBackground } from '@shared/types'
 import type { CameraShape, CaptureSource, PermissionState, SessionSummary } from '@shared/types'
 import { formatTime } from '@/lib/media'
 import { clearFlowError, startRecording, subscribeFlow, type FlowState } from '@/lib/recordingFlow'
+import { countWords, loadPrompterView, readingSeconds } from '@/lib/prompter'
 import { Logo } from '@/components/Logo'
 import { StylePreview } from '@/components/StylePreview'
 
@@ -21,6 +22,8 @@ interface Prefs {
   fps?: 30 | 60
   styleId?: string
   systemAudio?: boolean
+  prompter?: boolean
+  prompterText?: string
 }
 const loadPrefs = (): Prefs => {
   try {
@@ -126,6 +129,8 @@ export function Home(): React.JSX.Element {
   const fps = prefs.fps ?? 60
   const styleId = prefs.styleId ?? BUILTIN_STYLES[0].id
   const systemAudio = prefs.systemAudio ?? false
+  const prompterText = prefs.prompterText ?? ''
+  const prompterOn = prefs.prompter ?? false
 
   const record = useCallback(() => {
     if (!selectedSource) return
@@ -139,9 +144,10 @@ export function Home(): React.JSX.Element {
       cameraPreset,
       fps,
       styleId,
-      systemAudio
+      systemAudio,
+      prompterText: prompterOn ? prompterText : ''
     })
-  }, [selectedSource, micId, cameraId, cameraShape, cameraBackground, cameraPreset, fps, styleId, systemAudio])
+  }, [selectedSource, micId, cameraId, cameraShape, cameraBackground, cameraPreset, fps, styleId, systemAudio, prompterOn, prompterText])
 
   const recordRef = useRef(record)
   recordRef.current = record
@@ -418,6 +424,55 @@ export function Home(): React.JSX.Element {
               </div>
             </section>
           </div>
+
+          <section className="rounded-2xl bg-ink-850 p-5">
+            <label className="flex cursor-pointer items-start gap-2">
+              <input
+                type="checkbox"
+                className="mt-1.5"
+                checked={prompterOn}
+                onChange={(e) => update({ prompter: e.target.checked })}
+              />
+              <span>
+                <span className="text-base font-bold">الملقّن</span>
+                <span className="block text-xs text-ink-400">
+                  يمر نصك أعلى الشاشة قرب الكاميرا أثناء التسجيل، ولا يظهر في الفيديو.
+                </span>
+              </span>
+            </label>
+            {prompterOn && (
+              <div className="mt-3">
+                <textarea
+                  dir="auto"
+                  rows={6}
+                  value={prompterText}
+                  onChange={(e) => update({ prompterText: e.target.value })}
+                  placeholder="الصق السكريبت هنا…"
+                  className="w-full resize-y rounded-lg bg-ink-800 px-3 py-2 text-sm leading-relaxed outline-none ring-ember-500 focus:ring-1"
+                />
+                <p className="mt-1.5 text-xs text-ink-400">
+                  {prompterText.trim() ? (
+                    <>
+                      <span className="num">{countWords(prompterText)}</span> كلمة · نحو{' '}
+                      <span className="num">{formatTime(readingSeconds(prompterText, loadPrompterView().wpm))}</span> بالسرعة الحالية.
+                      السرعة وحجم الخط تضبطهما من نافذة الملقّن، وعجلة الفأرة تحرّك النص.
+                      {info && (
+                        <>
+                          {' '}
+                          لإيقاف النص ومتابعته:{' '}
+                          <kbd className="num rounded bg-ink-800 px-1.5 py-0.5">
+                            {prettyShortcut(info.shortcuts.prompter, info.platform)}
+                          </kbd>
+                        </>
+                      )}
+                    </>
+                  ) : (
+                    'بلا نص لن يظهر الملقّن.'
+                  )}
+                </p>
+              </div>
+            )}
+          </section>
 
           <div className="flex flex-col items-center gap-3 pb-2 pt-2">
             {flow.error && (

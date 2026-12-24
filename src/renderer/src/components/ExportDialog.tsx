@@ -31,6 +31,11 @@ export function ExportDialog({ onClose }: { onClose: () => void }): React.JSX.El
   const spanLen = useRange ? range!.end - range!.start : project.duration
   const cuts = project.cuts ?? []
   const silenceOn = !!project.silence?.enabled && cuts.length > 0
+  // manual cuts overlap some pauses, so count only what the pauses themselves save
+  const silenceSaved = silenceOn
+    ? new Program({ ...project, silence: undefined }, useRange).edit.outDuration - edit.outDuration
+    : 0
+  const trims = project.trims ?? []
   const toggleSilences = async (on: boolean): Promise<void> => {
     setSilenceNote(null)
     if (!on) return setSilenceEnabled(false)
@@ -171,8 +176,8 @@ export function ExportDialog({ onClose }: { onClose: () => void }): React.JSX.El
                 </label>
                 {silenceOn && (
                   <p className="mt-1 text-xs text-ink-400">
-                    <span className="num">{cuts.length}</span> سكتة · يوفّر <span className="num">{formatTime(spanLen - edit.outDuration, true)}</span>{' '}
-                    — راجعها في الشريط الزمني أو في تبويب «السكتات».
+                    <span className="num">{cuts.length}</span> سكتة · يوفّر <span className="num">{formatTime(silenceSaved, true)}</span>{' '}
+                    — راجعها في الشريط الزمني أو في تبويب «القص».
                   </p>
                 )}
                 {silenceNote && <p className="mt-1 text-xs text-gold-500">{silenceNote}</p>}
@@ -214,6 +219,18 @@ export function ExportDialog({ onClose }: { onClose: () => void }): React.JSX.El
                     : formatTime(program.total)}
                 </span>
               </div>
+              {trims.length > 0 && (
+                <div className="flex justify-between">
+                  <span>أجزاء محذوفة يدوياً</span>
+                  <span className="num">{trims.length}</span>
+                </div>
+              )}
+              {(project.blurs?.length ?? 0) > 0 && (
+                <div className="flex justify-between">
+                  <span>مناطق مخفية</span>
+                  <span className="num">{project.blurs!.length}</span>
+                </div>
+              )}
               {cardsLen > 0 && (
                 <div className="flex justify-between">
                   <span>البداية والنهاية</span>

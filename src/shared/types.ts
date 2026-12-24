@@ -137,6 +137,29 @@ export interface CutSegment {
   source: 'silence'
 }
 
+/** A part the coach removed by hand (a mistake, a long wait). Always applied. Recording seconds. */
+export interface TrimSegment {
+  id: string
+  start: number
+  end: number
+}
+
+/** A rectangle of the screen hidden in the video (a phone number, an email, a balance). */
+export interface BlurRegion {
+  id: string
+  start: number // recording seconds
+  end: number
+  /** Top-left corner and size as fractions of the recorded screen, so it follows the zoom. */
+  x: number
+  y: number
+  w: number
+  h: number
+  /** 'solid' covers the area completely, 'blur' averages it into large soft cells. */
+  kind: 'blur' | 'solid'
+  /** 0..1, for 'blur'. */
+  strength: number
+}
+
 export interface SilenceSettings {
   /** Cuts are applied to the preview and the export only when on. */
   enabled: boolean
@@ -255,6 +278,10 @@ export interface Project {
   /** Pauses removed from the export (only applied when silence.enabled). */
   cuts?: CutSegment[]
   silence?: SilenceSettings
+  /** Parts removed by hand. */
+  trims?: TrimSegment[]
+  /** Areas of the screen hidden in the video. */
+  blurs?: BlurRegion[]
   captions?: Caption[]
   /** Part of the recording chosen for export (recording seconds). null = the whole recording. */
   range?: { start: number; end: number } | null
@@ -284,6 +311,8 @@ export interface RecordingOptions {
   styleId: string
   /** Also record the computer's own sound (videos, calls). */
   systemAudio?: boolean
+  /** Script shown to the coach while recording (never part of the video). Empty = no teleprompter. */
+  prompterText?: string
 }
 
 export interface PermissionState {

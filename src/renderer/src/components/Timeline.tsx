@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { ZoomSegment } from '@shared/types'
+import type { BlurRegion, ZoomSegment } from '@shared/types'
 import { newZoomId } from '@/engine/autoZoom'
 import { useEditor } from '@/lib/editorStore'
 import { formatTime } from '@/lib/media'
@@ -7,6 +7,8 @@ import { LEVEL_RATE } from '@/engine/silence'
 import { detectAndApplySilences, setSilenceEnabled } from '@/lib/silenceActions'
 import { addCaption } from '@/lib/captionActions'
 import { setRangeEnd, setRangeStart } from '@/lib/rangeActions'
+import { MIN_TRIM, trimAtPlayhead, trimRange, trimsFit } from '@/lib/trimActions'
+import { addBlur, MIN_BLUR_LEN } from '@/lib/blurActions'
 
 const MIN_ZOOM_LEN = 1
 const MIN_CAPTION_LEN = 0.3
@@ -21,9 +23,28 @@ type Drag =
   | { kind: 'cap-move'; id: string; offset: number; len: number }
   | { kind: 'cap-start'; id: string }
   | { kind: 'cap-end'; id: string }
+  | { kind: 'trim-move'; id: string; offset: number; len: number }
+  | { kind: 'trim-start'; id: string }
+  | { kind: 'trim-end'; id: string }
+  | { kind: 'blur-move'; id: string; offset: number; len: number }
+  | { kind: 'blur-start'; id: string }
+  | { kind: 'blur-end'; id: string }
   | { kind: 'range-start' }
   | { kind: 'range-end' }
   | { kind: 'range-move'; offset: number; len: number }
+
+/** Puts regions that overlap in time on separate rows, so each stays reachable. */
+function lanes(blurs: BlurRegion[]): { lane: Map<string, number>; count: number } {
+  const ends: number[] = []
+  const lane = new Map<string, number>()
+  for (const b of [...blurs].sort((x, y) => x.start - y.start)) {
+    let i = ends.findIndex((e) => e <= b.start)
+    if (i < 0) i = ends.length
+    ends[i] = b.end
+    lane.set(b.id, i)
+  }
+  return { lane, count: ends.length }
+}
 
 /** Neighbouring limits so zoom blocks never overlap. */
 function limits(zooms: ZoomSegment[], id: string, duration: number): { before: number; after: number } {
@@ -42,6 +63,8 @@ export function Timeline(): React.JSX.Element {
   const time = useEditor((s) => s.time)
   const selected = useEditor((s) => s.selectedZoomId)
   const selectedCaption = useEditor((s) => s.selectedCaptionId)
+  const selectedTrim = useEditor((s) => s.selectedTrimId)
+  const selectedBlur = useEditor((s) => s.selectedBlurId)
   const levels = useEditor((s) => s.levels)
   const levelsState = useEditor((s) => s.levelsState)
   const [detecting, setDetecting] = useState(false)
@@ -104,6 +127,43 @@ export function Timeline(): React.JSX.Element {
           { history: false }
         )
         if (d.kind !== 'range-move') seek(t)
+        return
+      }
+      if (d.kind === 'trim-move' || d.kind === 'trim-start' || d.kind === 'trim-end') {
+        const p0 = useEditor.getState().project!
+        const all = p0.trims ?? []
+        const cur = all.find((x) => x.id === d.id)
+        if (!cur) return
+        const prevEnd = Math.max(0, ...all.filter((x) => x.id !== d.id && x.end <= cur.start).map((x) => x.end))
+        const nextStart = Math.min(duration, ...all.filter((x) => x.id !== d.id && x.start >= cur.end).map((x) => x.start))
+        const next = { ...cur }
+        if (d.kind === 'trim-move') {
+          next.start = round(Math.max(prevEnd, Math.min(nextStart - d.len, t - d.offset)))
+          next.end = round(next.start + d.len)
+        } else if (d.kind === 'trim-start') next.start = round(Math.max(prevEnd, Math.min(cur.end - MIN_TRIM, t)))
+        else next.end = round(Math.min(nextStart, Math.max(cur.start + MIN_TRIM, t)))
+        const trims = all.map((x) => (x.id === d.id ? next : x))
+        // never let a cut swallow the whole video
+        if (!trimsFit(p0, trims)) return
+        update((p) => void (p.trims = trims), { history: false })
+        // show the frame at the edge being moved
+        if (d.kind !== 'trim-move') seek(d.kind === 'trim-start' ? next.start : next.end)
+        return
+      }
+      if (d.kind === 'blur-move' || d.kind === 'blur-start' || d.kind === 'blur-end') {
+        update(
+          (p) => {
+            const b = p.blurs?.find((x) => x.id === d.id)
+            if (!b) return
+            if (d.kind === 'blur-move') {
+              b.start = round(Math.max(0, Math.min(duration - d.len, t - d.offset)))
+              b.end = round(b.start + d.len)
+            } else if (d.kind === 'blur-start') b.start = round(Math.max(0, Math.min(b.end - MIN_BLUR_LEN, t)))
+            else b.end = round(Math.min(duration, Math.max(b.start + MIN_BLUR_LEN, t)))
+          },
+          { history: false }
+        )
+        if (d.kind !== 'blur-move') seek(t)
         return
       }
       if (d.kind === 'cap-move' || d.kind === 'cap-start' || d.kind === 'cap-end') {
@@ -177,6 +237,22 @@ export function Timeline(): React.JSX.Element {
       kind === 'cap-move' ? { kind, id, offset: tOf(e.clientX) - c.start, len: c.end - c.start } : { kind, id }
   }
 
+  const beginTrimDrag = (e: React.PointerEvent, id: string, kind: 'trim-move' | 'trim-start' | 'trim-end'): void => {
+    e.stopPropagation()
+    useEditor.getState().selectTrim(id)
+    update(() => undefined)
+    const c = project.trims!.find((x) => x.id === id)!
+    drag.current = kind === 'trim-move' ? { kind, id, offset: tOf(e.clientX) - c.start, len: c.end - c.start } : { kind, id }
+  }
+
+  const beginBlurDrag = (e: React.PointerEvent, id: string, kind: 'blur-move' | 'blur-start' | 'blur-end'): void => {
+    e.stopPropagation()
+    useEditor.getState().selectBlur(id)
+    update(() => undefined)
+    const c = project.blurs!.find((x) => x.id === id)!
+    drag.current = kind === 'blur-move' ? { kind, id, offset: tOf(e.clientX) - c.start, len: c.end - c.start } : { kind, id }
+  }
+
   const beginRangeDrag = (e: React.PointerEvent, kind: 'range-start' | 'range-end' | 'range-move'): void => {
     e.stopPropagation()
     const r = project.range
@@ -208,6 +284,10 @@ export function Timeline(): React.JSX.Element {
 
   const cuts = project.cuts ?? []
   const range = project.range ?? null
+  const trims = project.trims ?? []
+  const blurs = project.blurs ?? []
+  const blurLanes = lanes(blurs)
+  const blurH = blurs.length ? blurLanes.count * 24 + 9 : 0
   const captions = project.captions ?? []
   const cutsOn = !!project.silence?.enabled
   const removedSec = cuts.reduce((sum, c) => sum + (c.end - c.start), 0)
@@ -245,12 +325,26 @@ export function Timeline(): React.JSX.Element {
   return (
     <div className="flex flex-col gap-2" dir="ltr">
       <div className="flex items-center justify-between px-1 text-xs text-ink-400" dir="rtl">
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             className="rounded-md bg-ink-700 px-2.5 py-1 text-ink-200 hover:bg-ink-600"
             onClick={() => addZoomAt(time)}
           >
             + تكبير عند المؤشر
+          </button>
+          <button
+            className="rounded-md bg-red-500/80 px-2.5 py-1 font-medium text-white hover:bg-red-500"
+            onClick={trimAtPlayhead}
+            title="يحذف جزءاً من الفيديو بدءاً من المؤشر، ثم اسحب حافتيه لضبطه (X)"
+          >
+            ✂ قص جزء
+          </button>
+          <button
+            className="rounded-md bg-ink-700 px-2.5 py-1 text-ink-200 hover:bg-ink-600"
+            onClick={() => addBlur(false)}
+            title="يخفي منطقة من الشاشة: رقم، إيميل، رصيد"
+          >
+            + تغبيش
           </button>
           {project.media.mic && (
             <button
@@ -281,6 +375,13 @@ export function Timeline(): React.JSX.Element {
                 ⇥
               </button>
               <button
+                className="rounded bg-red-500/80 px-1.5 text-white hover:bg-red-500"
+                onClick={trimRange}
+                title="حذف هذا المقطع من الفيديو"
+              >
+                ✂ احذفه
+              </button>
+              <button
                 className="rounded px-1 hover:bg-gold-500/20"
                 onClick={() => update((p) => void (p.range = null))}
                 title="إلغاء التحديد"
@@ -300,10 +401,10 @@ export function Timeline(): React.JSX.Element {
           {cuts.length > 0 && (
             <label className="flex items-center gap-1.5 text-ink-300">
               <input type="checkbox" checked={cutsOn} onChange={(e) => setSilenceEnabled(e.target.checked)} />
-              تطبيق الحذف (<span className="num">{cuts.length}</span> · <span className="num">−{formatTime(removedSec)}</span>)
+              السكتات (<span className="num">{cuts.length}</span> · <span className="num">−{formatTime(removedSec)}</span>)
             </label>
           )}
-          <span className="hidden xl:inline">اسحب الكتلة لتحريكها وحوافها لتغيير مدتها، وانقر مرتين على المسار لإضافة عنصر.</span>
+          <span className="hidden 2xl:inline">اسحب الكتلة لتحريكها وحوافها لتغيير مدتها، وانقر مرتين على المسار لإضافة عنصر.</span>
         </div>
         <label className="flex items-center gap-2">
           تقريب الشريط
@@ -367,6 +468,32 @@ export function Timeline(): React.JSX.Element {
                 الشاشة
               </span>
             </div>
+            {/* parts removed by hand */}
+            {trims.map((c) => {
+              const sel = c.id === selectedTrim
+              const w = Math.max(6, xOf(c.end) - xOf(c.start))
+              return (
+                <div
+                  key={c.id}
+                  className={`absolute inset-y-1 z-10 flex cursor-grab items-center overflow-hidden rounded-md text-[11px] font-bold text-white active:cursor-grabbing ${
+                    sel ? 'bg-red-500 ring-2 ring-white/80' : 'bg-red-600/80 ring-1 ring-red-400 hover:bg-red-500'
+                  }`}
+                  style={{ left: xOf(c.start), width: w }}
+                  onPointerDown={(e) => beginTrimDrag(e, c.id, 'trim-move')}
+                  title={`جزء محذوف ${(c.end - c.start).toFixed(1)} ث — اسحب حافتيه، أو اضغط Delete لإرجاعه`}
+                >
+                  <span
+                    className="absolute inset-y-0 left-0 w-2 cursor-ew-resize bg-white/25 hover:bg-white/60"
+                    onPointerDown={(e) => beginTrimDrag(e, c.id, 'trim-start')}
+                  />
+                  {w > 52 && <span className="num pointer-events-none mx-auto">✂ {(c.end - c.start).toFixed(1)}s</span>}
+                  <span
+                    className="absolute inset-y-0 right-0 w-2 cursor-ew-resize bg-white/25 hover:bg-white/60"
+                    onPointerDown={(e) => beginTrimDrag(e, c.id, 'trim-end')}
+                  />
+                </div>
+              )
+            })}
             {/* click markers */}
             {mouse.clicks
               .filter((c) => c.button === 'left')
@@ -476,6 +603,51 @@ export function Timeline(): React.JSX.Element {
             })}
           </div>
 
+          {/* hidden areas (the row appears with the first one) */}
+          {blurs.length > 0 && (
+            <div
+              className="relative border-t border-white/5"
+              style={{ height: blurH }}
+              onPointerDown={(e) => {
+                useEditor.getState().selectBlur(null)
+                drag.current = { kind: 'seek' }
+                seek(tOf(e.clientX))
+              }}
+            >
+              {blurs.map((b) => {
+                const sel = b.id === selectedBlur
+                const w = Math.max(6, xOf(b.end) - xOf(b.start))
+                return (
+                  <div
+                    key={b.id}
+                    className={`absolute flex h-5 cursor-grab items-center overflow-hidden rounded-md text-[11px] active:cursor-grabbing ${
+                      sel
+                        ? 'bg-sky-500 text-white ring-2 ring-white/80'
+                        : 'bg-sky-500/30 text-white/90 ring-1 ring-sky-400/70 hover:bg-sky-500/50'
+                    }`}
+                    style={{ left: xOf(b.start), width: w, top: 6 + (blurLanes.lane.get(b.id) ?? 0) * 24 }}
+                    onPointerDown={(e) => beginBlurDrag(e, b.id, 'blur-move')}
+                    title="منطقة مخفية من الشاشة"
+                  >
+                    <span
+                      className="absolute inset-y-0 left-0 w-2 cursor-ew-resize hover:bg-white/30"
+                      onPointerDown={(e) => beginBlurDrag(e, b.id, 'blur-start')}
+                    />
+                    {w > 60 && (
+                      <span className="pointer-events-none mx-2 truncate" dir="rtl">
+                        {b.kind === 'solid' ? 'إخفاء كامل' : 'تغبيش'}
+                      </span>
+                    )}
+                    <span
+                      className="absolute inset-y-0 right-0 w-2 cursor-ew-resize hover:bg-white/30"
+                      onPointerDown={(e) => beginBlurDrag(e, b.id, 'blur-end')}
+                    />
+                  </div>
+                )
+              })}
+            </div>
+          )}
+
           {/* mic + removed pauses */}
           {project.media.mic && (
             <div
@@ -523,10 +695,17 @@ export function Timeline(): React.JSX.Element {
             cuts.map((c) => (
               <div
                 key={`dim-${c.id}`}
-                className="pointer-events-none absolute top-6 h-[126px] bg-black/45"
-                style={{ left: xOf(c.start), width: xOf(c.end) - xOf(c.start) }}
+                className="pointer-events-none absolute top-6 bg-black/45"
+                style={{ left: xOf(c.start), width: xOf(c.end) - xOf(c.start), height: 126 + blurH }}
               />
             ))}
+          {trims.map((c) => (
+            <div
+              key={`dim-${c.id}`}
+              className="pointer-events-none absolute bottom-0 top-6 bg-black/60"
+              style={{ left: xOf(c.start), width: xOf(c.end) - xOf(c.start) }}
+            />
+          ))}
 
           {/* outside the chosen part */}
           {range && (
@@ -537,7 +716,7 @@ export function Timeline(): React.JSX.Element {
           )}
 
           {/* playhead */}
-          <div className="pointer-events-none absolute inset-y-0 w-0" style={{ left: xOf(time) }}>
+          <div className="pointer-events-none absolute inset-y-0 z-20 w-0" style={{ left: xOf(time) }}>
             <div className="absolute -left-[5px] top-0 size-[10px] rotate-45 rounded-[2px] bg-white" />
             <div className="absolute inset-y-0 -left-px w-[2px] bg-white" />
           </div>

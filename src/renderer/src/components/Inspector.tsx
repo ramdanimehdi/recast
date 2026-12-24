@@ -9,11 +9,13 @@ import { activeKeyframeIndex } from '@/engine/cameraLayer'
 import { useEditor } from '@/lib/editorStore'
 import { formatTime } from '@/lib/media'
 import { backgroundCss, StylePreview } from './StylePreview'
-import { silenceSettings } from '@/engine/silence'
+import { keptSeconds, silenceSettings } from '@/engine/silence'
 import { clearSilences, detectAndApplySilences, setSilenceEnabled } from '@/lib/silenceActions'
 import type { SilenceSettings } from '@shared/types'
 
 import { AudioPanel } from './AudioPanel'
+import { BlurPanel } from './BlurPanel'
+import { TrimPanel } from './TrimPanel'
 import { CaptionPanel } from './CaptionPanel'
 import { CardsPanel } from './CardsPanel'
 
@@ -22,12 +24,13 @@ export function Inspector(): React.JSX.Element {
   const setTab = useEditor.getState().setInspectorTab
   return (
     <aside className="flex w-[300px] shrink-0 flex-col overflow-hidden rounded-2xl bg-ink-850">
-      <div className="grid grid-cols-4 gap-1 border-b border-white/5 p-2">
+      <div className="grid grid-cols-3 gap-1 border-b border-white/5 p-2">
         {(
           [
             ['zoom', 'التكبير'],
             ['camera', 'الكاميرا'],
-            ['silence', 'السكتات'],
+            ['silence', 'القص'],
+            ['blur', 'التغبيش'],
             ['captions', 'الكتابة'],
             ['audio', 'الصوت'],
             ['cards', 'البداية والنهاية'],
@@ -51,7 +54,12 @@ export function Inspector(): React.JSX.Element {
         ) : tab === 'camera' ? (
           <CameraPanel />
         ) : tab === 'silence' ? (
-          <SilencePanel />
+          <>
+            <TrimPanel />
+            <SilencePanel />
+          </>
+        ) : tab === 'blur' ? (
+          <BlurPanel />
         ) : tab === 'captions' ? (
           <CaptionPanel />
         ) : tab === 'audio' ? (
@@ -262,6 +270,7 @@ function SilencePanel(): React.JSX.Element {
 
   return (
     <div>
+      <h3 className="mb-2 text-sm font-bold">السكتات</h3>
       <p className="mb-4 text-xs leading-relaxed text-ink-400">
         يحذف التوقفات الطويلة بين كلامك من الفيديو المصدَّر، ويترك نَفَساً قصيراً حول كل جملة حتى لا يُقطع الكلام. التسجيل الأصلي لا
         يُمس، ويمكنك إرجاع أي سكتة بالنقر عليها في الشريط الزمني.
@@ -296,7 +305,7 @@ function SilencePanel(): React.JSX.Element {
           </div>
           <div className="flex justify-between">
             <span>المدة الجديدة</span>
-            <span className="num">{formatTime(project.duration - removed)}</span>
+            <span className="num">{formatTime(keptSeconds([...cuts, ...(project.trims ?? [])], project.duration))}</span>
           </div>
         </div>
       )}

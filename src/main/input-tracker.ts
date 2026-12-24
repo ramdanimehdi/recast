@@ -50,7 +50,9 @@ export class InputTracker {
 
   constructor(
     private display: DisplayInfo,
-    private ndjsonPath: string
+    private ndjsonPath: string,
+    /** True over Recast's own floating windows: using them is not part of the demo. */
+    private ignore: (p: { x: number; y: number }) => boolean = () => false
   ) {}
 
   /** Seconds since recording start, excluding paused time. */
@@ -116,13 +118,17 @@ export class InputTracker {
       const { uIOhook } = mod
       uIOhook.on('mousedown', (e) => {
         if (!this.running || this.pausedAt !== null) return
-        const n = this.norm(screen.getCursorScreenPoint())
+        const p = screen.getCursorScreenPoint()
+        if (this.ignore(p)) return
+        const n = this.norm(p)
         const button = e.button === 2 ? 'right' : e.button === 3 ? 'middle' : 'left'
         this.push({ type: 'click', v: { t: round4(this.now()), x: n.x, y: n.y, button } })
       })
       uIOhook.on('wheel', (e) => {
         if (!this.running || this.pausedAt !== null) return
-        const n = this.norm(screen.getCursorScreenPoint())
+        const p = screen.getCursorScreenPoint()
+        if (this.ignore(p)) return
+        const n = this.norm(p)
         this.push({
           type: 'scroll',
           v: {
